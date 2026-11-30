@@ -9,8 +9,7 @@ from services.messaging import MessengerPort
 
 SCHEDULED_RUB_DEBT_THRESHOLD = Decimal("-1000")
 SCHEDULED_USDT_DEBT_THRESHOLD = Decimal("-1")
-EXCLUDED_SCHEDULED_GROUP = "Балансы"
-EXCLUDED_SCHEDULED_GROUPS = (EXCLUDED_SCHEDULED_GROUP, "internal_wallet")
+EXCLUDED_SCHEDULED_GROUPS = ("Баланс", "Балансы", "internal_wallet")
 
 
 @dataclass(slots=True, frozen=True)
