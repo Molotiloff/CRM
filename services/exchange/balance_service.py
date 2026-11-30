@@ -1,17 +1,17 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from decimal import ROUND_HALF_UP, Decimal
+from decimal import Decimal
 
 from db_asyncpg.ports.ledger import TransactionRepositoryPort
 from services.act_counter import AppliedExchangeMovement
-from services.exchange.card_parser import parse_get_give
 from services.exchange.ledger import (
     apply_ledger_commands,
     plan_cancel_ledger,
     plan_create_ledger,
     plan_edit_ledger,
 )
+from services.exchange.stored_request import ExchangeLeg
 from services.unit_of_work import UnitOfWorkFactory, UnitOfWorkPort
 
 
@@ -116,13 +116,12 @@ class ExchangeBalanceService:
         self,
         *,
         client_id: int,
-        old_request_text: str,
+        previous_receive: ExchangeLeg,
+        previous_pay: ExchangeLeg,
         recv_code_new: str,
         pay_code_new: str,
         recv_amount_new: Decimal,
         pay_amount_new: Decimal,
-        recv_prec: int,
-        pay_prec: int,
         chat_id: int,
         target_bot_msg_id: int,
         cmd_msg_id: int,
@@ -135,13 +134,12 @@ class ExchangeBalanceService:
             return await self._apply_edit_delta(
                 unit_of_work.transactions,
                 client_id=client_id,
-                old_request_text=old_request_text,
+                previous_receive=previous_receive,
+                previous_pay=previous_pay,
                 recv_code_new=recv_code_new,
                 pay_code_new=pay_code_new,
                 recv_amount_new=recv_amount_new,
                 pay_amount_new=pay_amount_new,
-                recv_prec=recv_prec,
-                pay_prec=pay_prec,
                 chat_id=chat_id,
                 target_bot_msg_id=target_bot_msg_id,
                 cmd_msg_id=cmd_msg_id,
@@ -153,13 +151,12 @@ class ExchangeBalanceService:
             movements = await self._apply_edit_delta(
                 uow.transactions,
                 client_id=client_id,
-                old_request_text=old_request_text,
+                previous_receive=previous_receive,
+                previous_pay=previous_pay,
                 recv_code_new=recv_code_new,
                 pay_code_new=pay_code_new,
                 recv_amount_new=recv_amount_new,
                 pay_amount_new=pay_amount_new,
-                recv_prec=recv_prec,
-                pay_prec=pay_prec,
                 chat_id=chat_id,
                 target_bot_msg_id=target_bot_msg_id,
                 cmd_msg_id=cmd_msg_id,
@@ -175,13 +172,12 @@ class ExchangeBalanceService:
         repo: TransactionRepositoryPort,
         *,
         client_id: int,
-        old_request_text: str,
+        previous_receive: ExchangeLeg,
+        previous_pay: ExchangeLeg,
         recv_code_new: str,
         pay_code_new: str,
         recv_amount_new: Decimal,
         pay_amount_new: Decimal,
-        recv_prec: int,
-        pay_prec: int,
         chat_id: int,
         target_bot_msg_id: int,
         cmd_msg_id: int,
@@ -189,23 +185,14 @@ class ExchangeBalanceService:
         pay_is_withdraw: bool,
         tracked_currency_codes: set[str] | None,
     ) -> list[AppliedExchangeMovement]:
-        parsed = parse_get_give(old_request_text)
-        if not parsed:
-            return []
-
-        (old_recv_amt_raw, old_recv_code), (old_pay_amt_raw, old_pay_code) = parsed
-        q_recv = Decimal(10) ** -recv_prec
-        q_pay = Decimal(10) ** -pay_prec
-        old_recv_amt = old_recv_amt_raw.quantize(q_recv, rounding=ROUND_HALF_UP)
-        old_pay_amt = old_pay_amt_raw.quantize(q_pay, rounding=ROUND_HALF_UP)
         commands = plan_edit_ledger(
-            old_receive_code=old_recv_code,
-            old_receive_amount=old_recv_amt,
-            old_pay_code=old_pay_code,
-            old_pay_amount=old_pay_amt,
-            receive_code=recv_code_new,
+            old_receive_code=previous_receive.currency,
+            old_receive_amount=previous_receive.amount,
+            old_pay_code=previous_pay.currency,
+            old_pay_amount=previous_pay.amount,
+            receive_code=recv_code_new.upper(),
             receive_amount=recv_amount_new,
-            pay_code=pay_code_new,
+            pay_code=pay_code_new.upper(),
             pay_amount=pay_amount_new,
             receive_is_deposit=recv_is_deposit,
             pay_is_withdraw=pay_is_withdraw,

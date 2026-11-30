@@ -39,7 +39,7 @@ class ExchangeSourceLinkService:
         request_id: str,
         table_request_id: str,
         message: TelegramMessageRef,
-        request_text: str,
+        request_text: str | None = None,
     ) -> None:
         await self._repository.upsert_exchange_request_link(
             client_req_id=request_id,

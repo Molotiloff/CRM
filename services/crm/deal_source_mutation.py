@@ -63,7 +63,7 @@ class DealSourceMutationService:
             locked = await unit_of_work.deals.get_deal(deal_id)
             if locked is None or locked.status != deal.status:
                 raise DealValidationError("Статус сделки изменился, обновите страницу")
-            await adapter.cancel(unit_of_work, deal)
+            await adapter.cancel(unit_of_work, locked)
             result = await unit_of_work.deals.change_status(
                 deal_id,
                 DealStatusCommand(
@@ -135,7 +135,10 @@ class DealSourceMutationService:
                 raise DealValidationError("Статус сделки изменился, обновите страницу")
             if (locked.body.get("referrer_spread_payment") or {}).get("status") == "paid":
                 raise DealValidationError("Нельзя менять заявку после выплаты спреда КТ; отмените сделку")
-            await plan.apply(unit_of_work)
+            if locked.updated_at != deal.updated_at or locked.body != deal.body:
+                raise DealValidationError("Параметры сделки изменились, обновите страницу")
+            if await plan.apply(unit_of_work) is False:
+                return locked
             updated = await unit_of_work.deals.update_deal(
                 deal_id,
                 plan.update_command,

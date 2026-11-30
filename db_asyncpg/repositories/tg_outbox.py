@@ -160,6 +160,11 @@ class TgOutboxRepository(ConnectionBoundRepo, TgOutboxRepositoryPort, TgOutboxDe
                        erl.request_chat_id AS exchange_request_chat_id,
                        erl.request_message_id AS exchange_request_message_id,
                        erl.request_text AS exchange_request_text,
+                       erl.table_in_cur AS exchange_recv_code,
+                       erl.table_in_amount AS exchange_recv_amount,
+                       erl.table_out_cur AS exchange_pay_code,
+                       erl.table_out_amount AS exchange_pay_amount,
+                       erl.table_rate AS exchange_rate,
                        rse.request_chat_id AS cash_request_chat_id,
                        rse.request_message_id AS cash_request_message_id
                 FROM deals d

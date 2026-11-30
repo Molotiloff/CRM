@@ -114,6 +114,40 @@ async def test_exchange_status_card_formats_stored_rate_without_changing_amounts
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("kind", "event_status"), [("deal_status_changed", "done"), ("deal_source_updated", "new")]
+)
+async def test_exchange_cards_use_current_terms_and_status_when_deal_snapshot_is_stale(
+    kind: str, event_status: str
+) -> None:
+    class StaleBodyRepository(FakeDeliveryRepository):
+        current_status = "done"
+
+        async def get_deal_delivery_context(self, deal_id: int):
+            context = await super().get_deal_delivery_context(deal_id)
+            context.update({
+                "exchange_recv_code": "USDT",
+                "exchange_recv_amount": "150.25000000",
+                "exchange_pay_code": "RUB",
+                "exchange_pay_amount": "13700.00000000",
+                "exchange_rate": "91.18000000",
+            })
+            return context
+
+    messenger = FakeMessenger()
+    service = DealTelegramSyncService(repository=StaleBodyRepository(), messenger=messenger)
+
+    await service.deliver(_item(status=event_status, kind=kind))
+
+    client_card = next(edit for edit in messenger.edits if edit.chat_id == -100500)
+    assert "150.25 usdt" in client_card.text
+    assert "13’700.00 rub" in client_card.text
+    assert "91.18" in client_card.text
+    assert "Проведена" in client_card.text
+    assert "9’550.00" not in client_card.text
+
+
+@pytest.mark.asyncio
 async def test_delayed_older_status_cannot_replace_completed_notification() -> None:
     messenger = FakeMessenger()
     repository = FakeDeliveryRepository()

@@ -8,6 +8,29 @@ from db_asyncpg.repositories.base import ConnectionBoundRepo
 
 
 class ExchangeRequestsRepo(ConnectionBoundRepo):
+    async def lock_exchange_request(self, *, client_req_id: str) -> dict[str, Any] | None:
+        async with self._connection() as con:
+            row = await con.fetchrow(
+                "SELECT * FROM exchange_request_links WHERE client_req_id = $1 FOR UPDATE",
+                client_req_id,
+            )
+            return dict(row) if row is not None else None
+
+    async def claim_exchange_request_edit(
+        self, *, client_req_id: str, operation_key: str
+    ) -> bool:
+        async with self._connection() as con:
+            return await con.fetchval(
+                """
+                INSERT INTO exchange_request_edits (client_req_id, operation_key)
+                VALUES ($1, $2)
+                ON CONFLICT DO NOTHING
+                RETURNING TRUE
+                """,
+                client_req_id,
+                operation_key,
+            ) is True
+
     async def claim_exchange_request_cancellation(self, *, client_req_id: str) -> bool:
         async with self._connection() as con:
             result = await con.fetchval(

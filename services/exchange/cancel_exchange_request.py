@@ -3,11 +3,10 @@ from __future__ import annotations
 import logging
 from dataclasses import dataclass
 from datetime import datetime
-from decimal import ROUND_HALF_UP, Decimal
 
 from domain import TelegramMessageRef
 from observability import bind_log_context, logged_operation, measured_operation
-from services.exchange.card_parser import parse_get_give
+from services.exchange.card_parser import extract_request_id
 from services.exchange.notification_builder import CancelledBalanceLeg
 from services.exchange.transaction_service import CancelExchangeTransaction
 from services.exchange.use_case_base import _ExchangeUseCaseBase
@@ -21,8 +20,7 @@ log = logging.getLogger(__name__)
 class CancelExchangeParams:
     """Транспортно-независимый вход отмены заявки (C0.3).
 
-    card_text — текст карточки заявки: из него парсятся суммы (как и раньше);
-    не-Telegram вызыватель берёт его из exchange_request_links.request_text.
+    card_text нужен для проверки номера заявки и оформления отмены, не для проводок.
     card_message_id — id карточки: правка карточки + идемпотентные ключи отмены.
     """
 
@@ -56,12 +54,9 @@ class CancelExchangeRequest(_ExchangeUseCaseBase):
         bind_log_context(request_id=req_id_s)
         chat_id = params.chat_id
 
-        parsed_amounts = parse_get_give(params.card_text)
-        if not parsed_amounts:
+        if extract_request_id(params.card_text) != req_id_s:
             await replier.alert("Не удалось распознать заявку")
             return CancelExchangeResult(ok=False, error="card text not parsed")
-
-        (recv_amt_raw, recv_code), (pay_amt_raw, pay_code) = parsed_amounts
 
         meta = await self._get_exchange_request_meta(req_id_s)
         wallet_chat_id = meta.client_message.chat_id if meta and meta.client_message else chat_id
@@ -77,38 +72,15 @@ class CancelExchangeRequest(_ExchangeUseCaseBase):
             return CancelExchangeResult(ok=False, error="client chat missing")
         client_name = params.chat_name if wallet_chat_id == chat_id else ""
         client_id = await self.repo.ensure_client(chat_id=wallet_chat_id, name=client_name)
-        accounts = await self.repo.snapshot_wallet(client_id)
-
-        def find_account(code: str):
-            return next(
-                (row for row in accounts if str(row["currency_code"]).upper() == code.upper()),
-                None,
-            )
-
-        acc_recv = find_account(recv_code)
-        acc_pay = find_account(pay_code)
-        if not acc_recv or not acc_pay:
-            await replier.alert("Счёта клиента изменились. Проверьте /кошелек")
-            return CancelExchangeResult(ok=False, error="account missing")
-
-        recv_prec = int(acc_recv["precision"])
-        pay_prec = int(acc_pay["precision"])
-        recv_amt = recv_amt_raw.quantize(Decimal(10) ** -recv_prec, rounding=ROUND_HALF_UP)
-        pay_amt = pay_amt_raw.quantize(Decimal(10) ** -pay_prec, rounding=ROUND_HALF_UP)
         table_req_id = params.table_req_id_hint or (meta.table_request_id if meta else None)
 
         try:
             transaction_result = await self.transaction_service.cancel(
                 CancelExchangeTransaction(
                     request_id=req_id_s,
-                    table_request_id=str(table_req_id or req_id_s),
                     client_id=client_id,
                     chat_id=chat_id,
                     card_message_id=params.card_message_id,
-                    receive_code=recv_code,
-                    receive_amount=recv_amt,
-                    pay_code=pay_code,
-                    pay_amount=pay_amt,
                     receive_is_deposit=params.recv_is_deposit,
                     pay_is_withdraw=params.pay_is_withdraw,
                     tracked_currency_codes=tracked_exchange_currencies(
@@ -221,12 +193,13 @@ class CancelExchangeRequest(_ExchangeUseCaseBase):
                 )
 
         accounts2 = await self.repo.snapshot_wallet(client_id)
+        receive, pay = transaction_result.receive, transaction_result.pay
         summary = self.notification_builder.cancellation_summary(
             req_id_s,
             accounts2,
             (
-                CancelledBalanceLeg(recv_code, recv_amt, recv_prec, recv_op_sign),
-                CancelledBalanceLeg(pay_code, pay_amt, pay_prec, pay_op_sign),
+                CancelledBalanceLeg(receive.currency, receive.amount, 2, recv_op_sign),
+                CancelledBalanceLeg(pay.currency, pay.amount, 2, pay_op_sign),
             ),
         )
         await replier.reply(summary, parse_mode="HTML")

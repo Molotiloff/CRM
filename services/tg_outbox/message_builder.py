@@ -3,7 +3,7 @@ from __future__ import annotations
 import html
 import re
 from collections.abc import Mapping
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 from typing import Any
 
 from services.exchange.text_builder import ExchangeTextBuilder
@@ -85,22 +85,27 @@ class TelegramDealMessageBuilder:
         )
 
     @staticmethod
-    def exchange_client_base(body: Mapping[str, Any]) -> str | None:
+    def exchange_client_base(
+        body: Mapping[str, Any], *, stored_terms: Mapping[str, Any] | None = None
+    ) -> str | None:
+        terms = stored_terms if stored_terms is not None else body
         try:
-            recv_amount = Decimal(str(body["recv_amount"]))
-            pay_amount = Decimal(str(body["pay_amount"]))
+            if not body.get("client_req_id"):
+                return None
+            recv_amount = Decimal(str(terms["recv_amount"]))
+            pay_amount = Decimal(str(terms["pay_amount"]))
             return ExchangeTextBuilder.build_client_text(
                 req_id=str(body["client_req_id"]),
-                recv_code=str(body["recv_code"]),
+                recv_code=str(terms["recv_code"]),
                 recv_amount=recv_amount,
-                recv_prec=_precision(recv_amount),
-                pay_code=str(body["pay_code"]),
+                recv_prec=_exchange_precision(recv_amount, body, terms, "recv"),
+                pay_code=str(terms["pay_code"]),
                 pay_amount=pay_amount,
-                pay_prec=_precision(pay_amount),
-                rate=format_rate(Decimal(str(body["rate"]))),
+                pay_prec=_exchange_precision(pay_amount, body, terms, "pay"),
+                rate=format_rate(Decimal(str(terms["rate"]))),
                 note=str(body.get("note") or "").strip() or None,
             )
-        except (KeyError, ValueError):
+        except (InvalidOperation, KeyError, ValueError):
             return None
 
     @staticmethod
@@ -127,3 +132,16 @@ class TelegramDealMessageBuilder:
 def _precision(value: Decimal) -> int:
     exponent = value.as_tuple().exponent
     return max(0, min(8, -exponent)) if isinstance(exponent, int) else 0
+
+
+def _exchange_precision(
+    value: Decimal, body: Mapping[str, Any], terms: Mapping[str, Any], leg: str
+) -> int:
+    if terms is body:
+        return _precision(value)
+    if str(body.get(f"{leg}_code", "")).upper() == str(terms[f"{leg}_code"]).upper():
+        try:
+            return max(_precision(value.normalize()), _precision(Decimal(str(body[f"{leg}_amount"]))))
+        except (InvalidOperation, KeyError):
+            pass
+    return max(2, _precision(value.normalize()))

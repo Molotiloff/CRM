@@ -404,7 +404,6 @@ class AcceptShortService:
                 chat_name=command.chat_name,
                 edit_req_id=str(edit_req_id),
                 target_bot_msg_id=target_bot_msg_id,
-                old_card_text=reply.text,
                 cmd_msg_id=command.message_id,
                 recv_code=parsed.recv_code,
                 pay_code=parsed.pay_code,

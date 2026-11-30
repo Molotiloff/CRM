@@ -118,6 +118,18 @@ class FakeExchangeRequests:
         self.upsert_call = None
         self.status_call = None
 
+    async def lock_exchange_request(self, *, client_req_id):
+        return {
+            "status": "active",
+            "table_in_cur": "RUB",
+            "table_in_amount": Decimal("9000"),
+            "table_out_cur": "USDT",
+            "table_out_amount": Decimal("100"),
+        }
+
+    async def claim_exchange_request_edit(self, **kwargs):
+        return True
+
     async def upsert_exchange_request_link(self, **kwargs):
         self.upsert_call = deepcopy(kwargs)
 

@@ -52,6 +52,8 @@ class DealTelegramSyncService:
                 deal_id, status, context["status"],
             )
             return
+        if item.kind == "deal_source_updated" and context.get("source_kind") == "exchange":
+            status = str(context.get("status") or status)
 
         body = _mapping(context.get("body"))
         bind_log_context(
@@ -182,7 +184,19 @@ class DealTelegramSyncService:
         if context.get("source_kind") == "exchange":
             exchange_body = dict(body)
             exchange_body.setdefault("note", context.get("comment"))
-            client_base = self._builder.exchange_client_base(exchange_body)
+            exchange_body["client_req_id"] = (
+                context.get("exchange_client_req_id") or body.get("client_req_id")
+            )
+            stored_terms = {
+                key: context.get(f"exchange_{key}")
+                for key in ("recv_code", "recv_amount", "pay_code", "pay_amount", "rate")
+            }
+            if all(value is not None for value in stored_terms.values()):
+                client_base = self._builder.exchange_client_base(
+                    exchange_body, stored_terms=stored_terms
+                )
+            else:
+                client_base = self._builder.exchange_client_base(exchange_body)
             _append_target(
                 targets,
                 context.get("exchange_client_chat_id"),

@@ -9,6 +9,12 @@ class ExchangeRequestRepositoryPort(Protocol):
 
     async def claim_exchange_request_cancellation(self, *, client_req_id: str) -> bool: ...
 
+    async def lock_exchange_request(self, *, client_req_id: str) -> dict[str, Any] | None: ...
+
+    async def claim_exchange_request_edit(
+        self, *, client_req_id: str, operation_key: str
+    ) -> bool: ...
+
     async def upsert_exchange_request_link(
         self,
         *,

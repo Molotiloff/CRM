@@ -135,6 +135,12 @@ CREATE TABLE IF NOT EXISTS exchange_request_links (
 CREATE UNIQUE INDEX IF NOT EXISTS idx_exchange_request_links_table_req_id
     ON exchange_request_links(table_req_id);
 
+CREATE TABLE IF NOT EXISTS exchange_request_edits (
+    client_req_id TEXT NOT NULL REFERENCES exchange_request_links(client_req_id) ON DELETE CASCADE,
+    operation_key TEXT NOT NULL,
+    PRIMARY KEY (client_req_id, operation_key)
+);
+
 
 -- Движения по «акту» (привязка транзакций к заявке в чате заявок) ---------------
 CREATE TABLE IF NOT EXISTS act_request_transactions (

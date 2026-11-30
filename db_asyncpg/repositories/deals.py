@@ -333,7 +333,7 @@ class DealRepository(ConnectionBoundRepo):
                 )
                 if updated is not None and (
                     updated["source"] == "tg_bot" or (
-                        updated["source"] == "crm" and updated["source_kind"] == "cash"
+                        updated["source"] == "crm" and updated["source_kind"] in {"cash", "exchange"}
                     )
                 ):
                     await con.execute(

@@ -5,7 +5,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from decimal import Decimal
 
-from domain import TelegramMessageRef
+from domain import DealStatus, TelegramMessageRef
 from observability import bind_log_context, logged_operation, measured_operation
 from services.exchange.transaction_service import EditExchangeTransaction
 from services.exchange.use_case_base import _ExchangeUseCaseBase
@@ -19,9 +19,7 @@ log = logging.getLogger(__name__)
 class EditExchangeParams:
     """Транспортно-независимый вход редактирования заявки (C0.3).
 
-    old_card_text — прежний текст карточки: из него считаются реверс-дельты ног
-    (не-Telegram вызыватель берёт его из exchange_request_links.request_text).
-    target_bot_msg_id — id карточки (правится текст);
+    target_bot_msg_id — id оригинальной карточки (правится текст).
     cmd_msg_id — уникальный id команды: идемпотентность дельт.
     """
 
@@ -29,7 +27,6 @@ class EditExchangeParams:
     chat_name: str
     edit_req_id: str
     target_bot_msg_id: int
-    old_card_text: str
     cmd_msg_id: int
     recv_code: str
     pay_code: str
@@ -110,26 +107,26 @@ class EditExchangeRequest(_ExchangeUseCaseBase):
             transaction_result = await self.transaction_service.edit(
                 EditExchangeTransaction(
                     request_id=edit_req_id,
-                    table_request_id=str(table_req_id),
                     client_id=client_id,
-                    old_card_text=params.old_card_text,
                     receive_code=recv_code,
                     receive_amount=recv_amount,
-                    receive_precision=recv_prec,
                     pay_code=pay_code,
                     pay_amount=pay_amount,
-                    pay_precision=pay_prec,
                     rate=Decimal(rate_str.replace(",", ".")),
                     chat_id=chat_id,
                     card_message_id=target_bot_msg_id,
                     command_message_id=params.cmd_msg_id,
                     receive_is_deposit=params.recv_is_deposit,
                     pay_is_withdraw=params.pay_is_withdraw,
+                    request_text=request_text,
+                    note=params.user_note,
                     tracked_currency_codes=tracked_exchange_currencies(
                         chat_id, self.request_chat_id
                     ),
                 )
             )
+            if not transaction_result.applied:
+                return EditExchangeResult(ok=True)
             applied_movements = list(transaction_result.movements)
             log.info(
                 "Exchange request %s edited (movements=%d)", edit_req_id, len(applied_movements)
@@ -139,13 +136,18 @@ class EditExchangeRequest(_ExchangeUseCaseBase):
             await replier.reply(f"Не удалось пересчитать балансы: {e}")
             return EditExchangeResult(ok=False, error=str(e))
 
+        completed = transaction_result.status is DealStatus.DONE
+        if completed:
+            new_client_text += "\n----\n<b>Статус</b>: <code>Проведена</code>"
+            request_text += "\n----\n<b>Статус CRM</b>: <code>Сделка завершена</code>"
+
         if single_request_chat_card:
             try:
                 await messenger.edit_text(
                     chat_id,
                     target_bot_msg_id,
                     request_text,
-                    reply_markup=self.keyboards.request_chat(
+                    reply_markup=None if completed else self.keyboards.request_chat(
                         request_id=edit_req_id,
                         table_request_id=table_req_id,
                     ),
@@ -157,13 +159,6 @@ class EditExchangeRequest(_ExchangeUseCaseBase):
                 await replier.reply(f"Не удалось изменить заявку: {e}")
                 return EditExchangeResult(ok=False, error=str(e))
 
-            await self.source_links.bind_client_card(
-                request_id=edit_req_id,
-                table_request_id=str(table_req_id),
-                message=TelegramMessageRef(chat_id, target_bot_msg_id),
-                request_text=request_text,
-                is_request_card=True,
-            )
             if self.act_counter_service and applied_movements:
                 await self.act_counter_service.register_exchange_movements(
                     req_id=edit_req_id,
@@ -183,7 +178,7 @@ class EditExchangeRequest(_ExchangeUseCaseBase):
                     chat_id,
                     target_bot_msg_id,
                     new_client_text,
-                    reply_markup=self.keyboards.client_cancel(
+                    reply_markup=None if completed else self.keyboards.client_cancel(
                         request_id=edit_req_id,
                         table_request_id=table_req_id,
                     ),
@@ -220,7 +215,7 @@ class EditExchangeRequest(_ExchangeUseCaseBase):
                         request_chat_id,
                         request_message_id,
                         request_text,
-                        reply_markup=self.keyboards.table_create(
+                        reply_markup=None if completed else self.keyboards.table_create(
                             receive_code=recv_code,
                             pay_code=pay_code,
                             receive_amount=recv_amount,
@@ -228,12 +223,6 @@ class EditExchangeRequest(_ExchangeUseCaseBase):
                             rate=rate_str,
                             table_request_id=table_req_id,
                         ),
-                    )
-                    await self.source_links.bind_request_card(
-                        request_id=edit_req_id,
-                        table_request_id=str(table_req_id),
-                        message=TelegramMessageRef(request_chat_id, request_message_id),
-                        request_text=request_text,
                     )
                     if self.act_counter_service and applied_movements:
                         await self.act_counter_service.register_exchange_movements(
@@ -260,7 +249,7 @@ class EditExchangeRequest(_ExchangeUseCaseBase):
                     sent_request = await messenger.send(
                         self.request_chat_id,
                         request_text,
-                        reply_markup=self.keyboards.table_create(
+                        reply_markup=None if completed else self.keyboards.table_create(
                             receive_code=recv_code,
                             pay_code=pay_code,
                             receive_amount=recv_amount,
@@ -273,7 +262,6 @@ class EditExchangeRequest(_ExchangeUseCaseBase):
                         request_id=edit_req_id,
                         table_request_id=str(table_req_id),
                         message=TelegramMessageRef(sent_request.chat_id, sent_request.message_id),
-                        request_text=request_text,
                     )
                     if self.act_counter_service and applied_movements:
                         await self.act_counter_service.register_exchange_movements(

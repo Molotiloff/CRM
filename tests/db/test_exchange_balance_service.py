@@ -13,9 +13,8 @@ import pytest
 
 from db_asyncpg.uow import AsyncpgUnitOfWork
 from services.exchange.balance_service import ExchangeBalanceService
+from services.exchange.stored_request import ExchangeLeg
 from tests.db.conftest import balance_of, tx_rows
-
-OLD_CARD = "Получаем: <code>100 USDT</code>\nОтдаём: <code>9 000 RUB</code>"
 
 
 @pytest.fixture
@@ -167,13 +166,12 @@ class TestApplyEditDelta:
     def _edit_kwargs(self, client_id: int, **overrides) -> dict:
         kwargs = {
             "client_id": client_id,
-            "old_request_text": OLD_CARD,
+            "previous_receive": ExchangeLeg("USDT", Decimal("100")),
+            "previous_pay": ExchangeLeg("RUB", Decimal("9000")),
             "recv_code_new": "USDT",
             "pay_code_new": "RUB",
             "recv_amount_new": Decimal("150"),
             "pay_amount_new": Decimal("13500"),
-            "recv_prec": 2,
-            "pay_prec": 2,
             "chat_id": -100500,
             "target_bot_msg_id": 42,
             "cmd_msg_id": 43,
@@ -220,7 +218,6 @@ class TestApplyEditDelta:
                 client_id,
                 recv_code_new="BTC",
                 recv_amount_new=Decimal("0.5"),
-                recv_prec=8,
                 pay_amount_new=Decimal("9000"),
             )
         )
@@ -230,11 +227,13 @@ class TestApplyEditDelta:
         kinds = [(m.currency_code, m.direction) for m in movements]
         assert ("USDT", "OUT") in kinds and ("BTC", "IN") in kinds
 
-    async def test_unparsable_old_text_is_noop(self, service, repo, pool, client_id) -> None:
+    async def test_unchanged_terms_are_noop(self, service, repo, pool, client_id) -> None:
         await self._seed_original(service, client_id)
         n_before = len(await tx_rows(pool, client_id))
         movements = await service.apply_edit_delta(
-            **self._edit_kwargs(client_id, old_request_text="мусор без карточки")
+            **self._edit_kwargs(
+                client_id, recv_amount_new=Decimal("100"), pay_amount_new=Decimal("9000")
+            )
         )
         assert movements == []
         assert len(await tx_rows(pool, client_id)) == n_before
@@ -260,7 +259,6 @@ class TestApplyEditDelta:
                     client_id,
                     recv_code_new="BTC",
                     recv_amount_new=Decimal("0.5"),
-                    recv_prec=8,
                     pay_code_new="EUR",
                     pay_amount_new=Decimal("9000"),
                 )

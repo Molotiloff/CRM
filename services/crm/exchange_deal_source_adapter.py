@@ -9,7 +9,7 @@ from domain import (
     SourceKind,
 )
 from services.exchange.balance_service import ExchangeBalanceService
-from services.exchange.card_parser import build_plain_card
+from services.exchange.stored_request import lock_active_request, stored_amounts
 from services.exchange.text_builder import ExchangeTextBuilder
 from services.unit_of_work import UnitOfWorkPort
 
@@ -29,19 +29,24 @@ class ExchangeDealSourceEditPlan:
     recv_is_deposit: bool
     pay_is_withdraw: bool
 
-    async def apply(self, unit_of_work: UnitOfWorkPort) -> None:
+    async def apply(self, unit_of_work: UnitOfWorkPort) -> bool:
+        request = await lock_active_request(unit_of_work, self.source.request_id)
+        if not await unit_of_work.exchange_requests.claim_exchange_request_edit(
+            client_req_id=self.source.request_id, operation_key=f"crm:{self.command.operation_id}"
+        ):
+            return False
+        previous_receive, previous_pay = stored_amounts(request)
         message = self.source.primary_message
         receive = self.command.receive
         pay = self.command.pay
         await self.balance_service.apply_edit_delta(
             client_id=_required_int(self.deal.client_id, "deal client id"),
-            old_request_text=_plain_card(self.source),
+            previous_receive=previous_receive,
+            previous_pay=previous_pay,
             recv_code_new=str(receive.currency),
             pay_code_new=str(pay.currency),
             recv_amount_new=receive.amount,
             pay_amount_new=pay.amount,
-            recv_prec=receive.precision,
-            pay_prec=pay.precision,
             chat_id=message.chat_id,
             target_bot_msg_id=message.message_id,
             cmd_msg_id=self.command.operation_id,
@@ -59,6 +64,7 @@ class ExchangeDealSourceEditPlan:
             table_out_amount=pay.amount,
             table_rate=format(self.command.rate.normalize(), "f"),
         )
+        return True
 
 
 class ExchangeDealSourceAdapter:
@@ -131,6 +137,8 @@ class ExchangeDealSourceAdapter:
         req_id = deal.exchange_client_req_id or body.request_id
         source = await self._source(req_id)
         message = source.primary_message
+        request = await lock_active_request(unit_of_work, req_id)
+        receive, pay = stored_amounts(request)
         if not await unit_of_work.exchange_requests.claim_exchange_request_cancellation(
             client_req_id=req_id
         ):
@@ -140,10 +148,10 @@ class ExchangeDealSourceAdapter:
             chat_id=message.chat_id,
             message_id=message.message_id,
             req_id=req_id,
-            recv_code=str(source.receive.currency),
-            recv_amount=source.receive.amount,
-            pay_code=str(source.pay.currency),
-            pay_amount=source.pay.amount,
+            recv_code=str(receive.currency),
+            recv_amount=receive.amount,
+            pay_code=str(pay.currency),
+            pay_amount=pay.amount,
             recv_is_deposit=_original_leg_flag(deal, "recv_is_deposit", self._request_chat_id),
             pay_is_withdraw=_original_leg_flag(deal, "pay_is_withdraw", self._request_chat_id),
             unit_of_work=unit_of_work,
@@ -158,17 +166,6 @@ class ExchangeDealSourceAdapter:
                 f"Exchange request link {request_id} was not found"
             )
         return source
-
-
-def _plain_card(source: ExchangeRequestSource) -> str:
-    return build_plain_card(
-        req_id=source.request_id,
-        recv_code=str(source.receive.currency),
-        recv_amount=source.receive.amount,
-        pay_code=str(source.pay.currency),
-        pay_amount=source.pay.amount,
-        rate=source.rate,
-    )
 
 
 def _required_int(value: object, field: str) -> int:

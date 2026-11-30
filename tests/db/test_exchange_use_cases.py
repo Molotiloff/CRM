@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 from decimal import Decimal
 from functools import partial
@@ -18,7 +19,11 @@ from db_asyncpg.repositories.tg_outbox import TgOutboxRepository
 from db_asyncpg.uow import AsyncpgUnitOfWork
 from services.crm import DealEventBus, DealListFilter, DealService, TelegramDealRegistrar
 from services.crm.deal_service import DealStatusCommand
-from services.exchange.accept_short_service import AcceptShortService
+from services.exchange.accept_short_service import (
+    AcceptShortCommand,
+    AcceptShortService,
+    ExchangeReplyContext,
+)
 from services.exchange.balance_service import ExchangeBalanceService
 from services.exchange.calculator import ExchangeCalculator
 from services.exchange.cancel_exchange_request import CancelExchangeParams, CancelExchangeRequest
@@ -27,7 +32,8 @@ from services.exchange.edit_exchange_request import EditExchangeParams, EditExch
 from services.exchange.source_link_service import ExchangeSourceLinkService
 from services.exchange.text_builder import ExchangeTextBuilder
 from services.messaging import ClientChatReplier, CollectingReplier
-from tests.db.conftest import balance_of
+from services.tg_outbox import DealTelegramSyncService
+from tests.db.conftest import balance_of, tx_rows
 from tests.fakes import FakeExchangeKeyboardPresenter, FakeMessenger
 
 CLIENT_CHAT = -100500
@@ -428,7 +434,7 @@ class TestCancelCore:
                 chat_id=CLIENT_CHAT,
                 chat_name="Тестовый чат",
                 card_message_id=card.message_id,
-                card_text=PLAIN_CARD.replace("12345678", req_id),
+                card_text=f"Заявка: {req_id}\nПолучаем: 50 usdt\nОтдаём: 4 500 rub",
                 req_id=req_id,
             ),
             messenger=messenger,
@@ -592,6 +598,119 @@ class TestCancelCore:
 
 
 class TestEditCore:
+    async def test_sale_edits_after_table_completion_ignore_old_card_and_replays(
+        self, pool, cash_request_repo, exchange_requests_repo, repo, client_id
+    ) -> None:
+        service = AcceptShortService(
+            **_common_deps(cash_request_repo, pool, exchange_requests_repo),
+            deal_registrar=_deal_registrar(pool),
+        )
+        messenger = FakeMessenger()
+        created = await service.create_request(
+            _create_params(
+                recv_code="RUB",
+                recv_amount_expr="153500",
+                pay_code="USDT",
+                pay_amount_expr="153500/87.95",
+                recv_is_deposit=False,
+                pay_is_withdraw=False,
+            ),
+            messenger=messenger,
+            replier=CollectingReplier(),
+        )
+        assert created.ok
+        card = messenger.sent_to(CLIENT_CHAT)[0]
+        stale_reply = ExchangeReplyContext(
+            card.message_id,
+            f"Заявка: {created.req_id}\nПолучаем: 153 500 rub\nОтдаём: 1 745.31 usdt",
+            authored_by_bot=True,
+        )
+
+        async def edit(message_id: int, amount: int) -> None:
+            await service.execute_command(
+                AcceptShortCommand(
+                    chat_id=CLIENT_CHAT, chat_name="Тестовый чат",
+                    message_id=message_id, text=f"/пр {amount} от {amount}/87.6",
+                    actor_name="Менеджер", reply=stale_reply,
+                ),
+                messenger=messenger,
+                replier=CollectingReplier(),
+            )
+
+        await edit(21, 152900)
+        assert await balance_of(repo, client_id, "RUB") == Decimal("-152900")
+        assert await balance_of(repo, client_id, "USDT") == Decimal("1745.43")
+        await edit(22, 152900)  # No balance movement, but this command still must not replay.
+
+        await exchange_requests_repo.mark_exchange_request_table_done(
+            table_req_id=str(created.table_req_id)
+        )
+        deals = DealRepository(pool)
+        completed = await deals.complete_exchange_after_table(
+            str(created.table_req_id), actor_user_id=None,
+        )
+        assert completed is not None and completed.status == "done"
+        outbox = TgOutboxRepository(pool)
+        telegram = DealTelegramSyncService(repository=outbox, messenger=messenger)
+        status_event = next(item for item in await outbox.claim_batch()
+                            if item.kind == "deal_status_changed")
+        await telegram.deliver(status_event)
+        client_card = next(edit for edit in reversed(messenger.edits) if edit.chat_id == CLIENT_CHAT)
+        assert "152’900.00 rub" in client_card.text
+        assert "1’745.43 usdt" in client_card.text
+        assert "Проведена" in client_card.text
+
+        # The command may still reference an outdated copy, even after a status refresh.
+        await edit(23, 159550)
+        assert await balance_of(repo, client_id, "RUB") == Decimal("-159550")
+        assert await balance_of(repo, client_id, "USDT") == Decimal("1821.35")
+        await edit(24, 157200)
+        assert await balance_of(repo, client_id, "RUB") == Decimal("-157200")
+        assert await balance_of(repo, client_id, "USDT") == Decimal("1794.52")
+        latest = await deals.get_deal(completed.id)
+        assert latest is not None
+        assert Decimal(latest.body.get("recv_amount")) == Decimal("157200")
+        assert latest.status == "done"
+        assert Decimal(latest.body.get("pay_amount")) == Decimal("1794.52")
+        assert "Проведена" in next(
+            edit for edit in reversed(messenger.edits) if edit.chat_id == CLIENT_CHAT
+        ).text
+
+        before = await tx_rows(pool, client_id)
+        edit_count = len(messenger.edits)
+        await edit(21, 152900)
+        await edit(22, 152900)
+        assert await tx_rows(pool, client_id) == before
+        assert len(messenger.edits) == edit_count
+
+    async def test_parallel_edits_use_the_last_committed_amounts(
+        self, create_uc, edit_uc, pool, repo, exchange_requests_repo, client_id
+    ) -> None:
+        messenger = FakeMessenger()
+        created = await create_uc.execute_core(
+            _create_params(), messenger=messenger, replier=CollectingReplier(),
+        )
+        card = messenger.sent_to(CLIENT_CHAT)[0]
+
+        async def edit(message_id: int, amount: str):
+            return await edit_uc.execute_core(
+                EditExchangeParams(
+                    chat_id=CLIENT_CHAT, chat_name="Тестовый чат",
+                    edit_req_id=created.req_id, target_bot_msg_id=card.message_id,
+                    cmd_msg_id=message_id, recv_code="USDT", pay_code="RUB",
+                    recv_amount=Decimal(amount), pay_amount=Decimal(amount) * 90,
+                    recv_prec=2, pay_prec=2, rate_str="90",
+                ),
+                messenger=FakeMessenger(), replier=CollectingReplier(),
+            )
+
+        results = await asyncio.gather(edit(25, "110"), edit(26, "125"))
+        assert all(result.ok for result in results)
+        link = await exchange_requests_repo.get_exchange_request_link(client_req_id=created.req_id)
+        assert await balance_of(repo, client_id, "USDT") == link["table_in_amount"]
+        assert await balance_of(repo, client_id, "RUB") == -link["table_out_amount"]
+        assert len(await tx_rows(pool, client_id)) == 6
+
     async def test_edit_amounts_updates_money_cards_and_link(
         self, create_uc, edit_uc, repo, exchange_requests_repo, client_id
     ) -> None:
@@ -610,7 +729,6 @@ class TestEditCore:
                 chat_name="Тестовый чат",
                 edit_req_id=created.req_id,
                 target_bot_msg_id=card.message_id,
-                old_card_text=PLAIN_CARD.replace("12345678", created.req_id),
                 cmd_msg_id=21,
                 recv_code="USDT",
                 pay_code="RUB",
@@ -658,7 +776,6 @@ class TestEditCore:
                 chat_name="Тестовый чат",
                 edit_req_id=created.req_id,
                 target_bot_msg_id=card.message_id,
-                old_card_text=PLAIN_CARD.replace("12345678", created.req_id),
                 cmd_msg_id=22,
                 recv_code="USDT",
                 pay_code="RUB",
@@ -700,7 +817,6 @@ class TestEditCore:
                 chat_name="Тестовый чат",
                 edit_req_id=created.req_id,
                 target_bot_msg_id=card.message_id,
-                old_card_text=PLAIN_CARD.replace("12345678", created.req_id),
                 cmd_msg_id=23,
                 recv_code="USDT",
                 pay_code="RUB",

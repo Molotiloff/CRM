@@ -10,10 +10,16 @@ from services.accounting.fulfillment_models import (
     FulfillmentRequestKind,
 )
 from services.act_counter import AppliedExchangeMovement
-from services.crm.deal_service import DealCreateCommand, DealService, DealStatusCommand
+from services.crm.deal_service import (
+    DealCreateCommand,
+    DealService,
+    DealStatusCommand,
+    DealUpdateCommand,
+)
 from services.unit_of_work import UnitOfWorkFactory
 
 from .balance_service import ExchangeBalanceService
+from .stored_request import ExchangeLeg, lock_active_request, stored_amounts
 from .workflow_policy import tracked_exchange_currencies
 
 log = logging.getLogger(__name__)
@@ -42,33 +48,26 @@ class CreateExchangeTransaction:
 @dataclass(frozen=True, slots=True)
 class EditExchangeTransaction:
     request_id: str
-    table_request_id: str
     client_id: int
-    old_card_text: str
     receive_code: str
     receive_amount: Decimal
-    receive_precision: int
     pay_code: str
     pay_amount: Decimal
-    pay_precision: int
     rate: Decimal
     chat_id: int
     card_message_id: int
     command_message_id: int
     receive_is_deposit: bool
     pay_is_withdraw: bool
+    request_text: str
+    note: str | None
     tracked_currency_codes: frozenset[str] | None = None
 
 
 @dataclass(frozen=True, slots=True)
 class CancelExchangeTransaction:
     request_id: str
-    table_request_id: str
     client_id: int
-    receive_code: str
-    receive_amount: Decimal
-    pay_code: str
-    pay_amount: Decimal
     chat_id: int
     card_message_id: int
     receive_is_deposit: bool
@@ -85,6 +84,8 @@ class CreateExchangeTransactionResult:
 @dataclass(frozen=True, slots=True)
 class EditExchangeTransactionResult:
     movements: tuple[AppliedExchangeMovement, ...]
+    applied: bool
+    status: DealStatus | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -92,6 +93,8 @@ class CancelExchangeTransactionResult:
     receive_operation_sign: str | None
     pay_operation_sign: str | None
     client_id: int
+    receive: ExchangeLeg
+    pay: ExchangeLeg
 
 
 class ExchangeTransactionService:
@@ -154,38 +157,86 @@ class ExchangeTransactionService:
         return CreateExchangeTransactionResult(tuple(balance_result.movements))
 
     async def edit(self, command: EditExchangeTransaction) -> EditExchangeTransactionResult:
+        updated_deal = None
         async with self._unit_of_work_factory() as unit_of_work:
             deal = await unit_of_work.deals.get_by_exchange_request_id(command.request_id)
+            if deal is not None and deal.status is DealStatus.CANCELED:
+                raise DomainStateError("Заявка уже отменена")
             if deal is not None and (deal.body.get("referrer_spread_payment") or {}).get("status") == "paid":
                 raise DomainStateError("Нельзя менять заявку после выплаты спреда КТ; отмените сделку")
+            request = await lock_active_request(unit_of_work, command.request_id)
+            if (
+                request["client_chat_id"] != command.chat_id
+                or request["client_message_id"] != command.card_message_id
+                or (deal is not None and deal.client_id != command.client_id)
+            ):
+                raise DomainStateError("Ответьте на оригинальную карточку заявки в чате клиента")
+            if not await unit_of_work.exchange_requests.claim_exchange_request_edit(
+                client_req_id=command.request_id,
+                operation_key=f"telegram:{command.chat_id}:{command.command_message_id}",
+            ):
+                return EditExchangeTransactionResult((), applied=False)
+            previous_receive, previous_pay = stored_amounts(request)
+            receive_is_deposit, pay_is_withdraw = command.receive_is_deposit, command.pay_is_withdraw
+            if deal is not None:
+                stored_receive = deal.body.get("recv_is_deposit")
+                stored_pay = deal.body.get("pay_is_withdraw")
+                if isinstance(stored_receive, bool) and isinstance(stored_pay, bool):
+                    receive_is_deposit, pay_is_withdraw = stored_receive, stored_pay
             movements = await self._balance_service.apply_edit_delta(
                 client_id=command.client_id,
-                old_request_text=command.old_card_text,
+                previous_receive=previous_receive,
+                previous_pay=previous_pay,
                 recv_code_new=command.receive_code,
                 pay_code_new=command.pay_code,
                 recv_amount_new=command.receive_amount,
                 pay_amount_new=command.pay_amount,
-                recv_prec=command.receive_precision,
-                pay_prec=command.pay_precision,
                 chat_id=command.chat_id,
                 target_bot_msg_id=command.card_message_id,
                 cmd_msg_id=command.command_message_id,
-                recv_is_deposit=command.receive_is_deposit,
-                pay_is_withdraw=command.pay_is_withdraw,
+                recv_is_deposit=receive_is_deposit,
+                pay_is_withdraw=pay_is_withdraw,
                 tracked_currency_codes=_mutable_codes(command.tracked_currency_codes),
                 unit_of_work=unit_of_work,
             )
             await unit_of_work.exchange_requests.upsert_exchange_request_link(
                 client_req_id=command.request_id,
-                table_req_id=command.table_request_id,
+                table_req_id=str(request["table_req_id"]),
+                request_text=command.request_text,
                 table_in_cur=command.receive_code,
                 table_out_cur=command.pay_code,
                 table_in_amount=command.receive_amount,
                 table_out_amount=command.pay_amount,
                 table_rate=command.rate,
             )
+            if deal is not None:
+                updated_deal = await unit_of_work.deals.update_deal(
+                    deal.id,
+                    DealUpdateCommand(
+                        body=deal.body.merged(
+                            {
+                                "recv_code": command.receive_code,
+                                "recv_amount": str(command.receive_amount),
+                                "pay_code": command.pay_code,
+                                "pay_amount": str(command.pay_amount),
+                                "rate": str(command.rate),
+                                "note": command.note,
+                            }
+                        ),
+                        comment=command.note,
+                    ),
+                )
+                if updated_deal is None:
+                    raise DomainStateError("Сделка не найдена")
             await unit_of_work.commit()
-        return EditExchangeTransactionResult(tuple(movements))
+        if updated_deal is not None and self._deal_service is not None:
+            try:
+                await self._deal_service.publish_committed_update(updated_deal)
+            except Exception:
+                log.exception("Failed to publish edited exchange %s", command.request_id)
+        return EditExchangeTransactionResult(
+            tuple(movements), applied=True, status=updated_deal.status if updated_deal else None
+        )
 
     async def cancel(self, command: CancelExchangeTransaction) -> CancelExchangeTransactionResult:
         updated_deal = None
@@ -193,6 +244,8 @@ class ExchangeTransactionService:
             deal = await unit_of_work.deals.get_by_exchange_request_id(command.request_id)
             if deal is not None and deal.status in {DealStatus.DONE, DealStatus.CANCELED}:
                 raise DomainStateError(f"Сделка уже имеет статус {deal.status}")
+            request = await lock_active_request(unit_of_work, command.request_id)
+            receive, pay = stored_amounts(request)
             if not await unit_of_work.exchange_requests.claim_exchange_request_cancellation(
                 client_req_id=command.request_id
             ):
@@ -233,10 +286,10 @@ class ExchangeTransactionService:
                 chat_id=command.chat_id,
                 message_id=command.card_message_id,
                 req_id=command.request_id,
-                recv_code=command.receive_code,
-                recv_amount=command.receive_amount,
-                pay_code=command.pay_code,
-                pay_amount=command.pay_amount,
+                recv_code=str(receive.currency),
+                recv_amount=receive.amount,
+                pay_code=str(pay.currency),
+                pay_amount=pay.amount,
                 recv_is_deposit=receive_is_deposit,
                 pay_is_withdraw=pay_is_withdraw,
                 tracked_currency_codes=_mutable_codes(tracked_codes),
@@ -264,7 +317,7 @@ class ExchangeTransactionService:
                 )
             except Exception:
                 log.exception("Failed to publish canceled exchange %s", command.request_id)
-        return CancelExchangeTransactionResult(receive_sign, pay_sign, client_id)
+        return CancelExchangeTransactionResult(receive_sign, pay_sign, client_id, receive, pay)
 
 
 def _mutable_codes(codes: frozenset[str] | None) -> set[str] | None:

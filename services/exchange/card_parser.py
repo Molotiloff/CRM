@@ -8,7 +8,7 @@ from services.number_formatting import format_amount_core
 _SEP = {" ", "\u00a0", "\u202f", "\u2009", "'", "’", "ʼ", "‛", "`"}
 _RE_GET = re.compile(r"^Получаем:\s*(?:<code>)?(.+?)(?:</code>)?\s*$", re.M | re.I)
 _RE_GIVE = re.compile(r"^Отдаём:\s*(?:<code>)?(.+?)(?:</code>)?\s*$", re.M | re.I)
-_RE_REQ_ID = re.compile(r"Заявка:\s*(?:<code>)?(\d{6,})(?:</code>)?", re.IGNORECASE)
+_RE_REQ_ID = re.compile(r"^(?:<b>)?Заявка(?:</b>)?:[ \t]*(?:<code>)?(\d{6,})", re.I | re.M)
 _RE_CREATED_BY = re.compile(r"^\s*Создал:\s*(?:<b>)?(.+?)(?:</b>)?\s*$", re.I | re.M)
 
 CANCEL_REQUEST_PREFIX = "⛔️ <b>Внимание! Заявка отменена</b>"

@@ -58,7 +58,9 @@ class ExchangeNotificationBuilder:
                 (row for row in accounts if str(row["currency_code"]).upper() == leg.code.upper()),
                 None,
             )
-            operation = format_amount_core(leg.amount, leg.precision)
+            operation = format_amount_core(
+                leg.amount, int(account["precision"]) if account else leg.precision
+            )
             balance = (
                 format_amount_core(Decimal(str(account["balance"])), int(account["precision"]))
                 if account
