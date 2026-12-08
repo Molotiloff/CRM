@@ -1,7 +1,5 @@
 from __future__ import annotations
 
-from decimal import Decimal
-
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 
 from services.cash_requests.constants import (
@@ -47,25 +45,9 @@ def cash_completion_kb(req_id: str) -> InlineKeyboardMarkup:
     )
 
 
-def _enc_num(x: Decimal | str) -> str:
-    """
-    Преобразует число/строку в компактный вид без пробелов
-    и с запятой как десятичным разделителем (если была точка).
-    """
-    s = str(x).strip().replace(" ", "").replace("\u00A0", "")
-    if "." in s and "," not in s:
-        s = s.replace(".", ",")
-    return s
-
-
 def request_keyboard(
     *,
-    in_ccy: str,          # что принимаем
-    out_ccy: str,         # что отдаём
-    in_amount: Decimal | str,
-    out_amount: Decimal | str,
-    client_rate: Decimal | str,  # курс из заявки
-    req_id: int | str,           # номер заявки
+    req_id: int | str,
     cb_table_done: str = CB_TABLE_DONE,
 ) -> InlineKeyboardMarkup:
     """

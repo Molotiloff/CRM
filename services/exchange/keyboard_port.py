@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-from decimal import Decimal
 from typing import Any, Protocol
 
 
@@ -22,11 +21,6 @@ class ExchangeKeyboardPort(Protocol):
     def table_create(
         self,
         *,
-        receive_code: str,
-        pay_code: str,
-        receive_amount: Decimal,
-        pay_amount: Decimal,
-        rate: Decimal | str,
         table_request_id: int | str,
     ) -> Any: ...
 

@@ -118,6 +118,7 @@ from services.xe_api import ConverterAPIService
 from telegram_adapters import (
     AiogramBroadcastPresenter,
     AiogramBroadcastSessionStore,
+    AiogramExchangeKeyboardPresenter,
     AiogramOrderbookLiveMessageEditor,
     AiogramPaymentWatchNotifier,
     AiogramPaymentWatchPresenter,
@@ -226,6 +227,7 @@ def setup_handlers(
         delivery_service=DealTelegramSyncService(
             repository=tg_outbox_repository,
             messenger=container.messenger,
+            exchange_keyboards=AiogramExchangeKeyboardPresenter(),
         ),
         metrics=container.metrics,
     )

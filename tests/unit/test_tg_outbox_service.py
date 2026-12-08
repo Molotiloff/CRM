@@ -6,13 +6,22 @@ import pytest
 
 from db_asyncpg.repositories.tg_outbox import TgOutboxItem
 from services.tg_outbox import DealTelegramSyncService
+from telegram_adapters.exchange_keyboards import AiogramExchangeKeyboardPresenter
 from tests.fakes import FakeMessenger
+
+
+def _sync_service(*, repository, messenger):
+    return DealTelegramSyncService(
+        repository=repository,
+        messenger=messenger,
+        exchange_keyboards=AiogramExchangeKeyboardPresenter(),
+    )
 
 
 @pytest.mark.asyncio
 async def test_exchange_status_edits_both_cards_and_notifies_client() -> None:
     messenger = FakeMessenger()
-    service = DealTelegramSyncService(
+    service = _sync_service(
         repository=FakeDeliveryRepository(),
         messenger=messenger,
     )
@@ -23,7 +32,10 @@ async def test_exchange_status_edits_both_cards_and_notifies_client() -> None:
         (-100500, 101),
         (-777001, 202),
     }
-    assert all(edit.preserve_reply_markup for edit in messenger.edits)
+    assert all(not edit.preserve_reply_markup for edit in messenger.edits)
+    assert [
+        edit.reply_markup.inline_keyboard[0][0].callback_data for edit in messenger.edits
+    ] == ["req_cancel:12345678:5051", "req:table_done:5051"]
     assert all("Курс зафиксирован" in (edit.text or "") for edit in messenger.edits)
     assert len(messenger.sent_to(-100500)) == 1
     assert "Новый статус" in messenger.sent_to(-100500)[0].text
@@ -34,7 +46,7 @@ async def test_next_nonterminal_status_edits_first_notification() -> None:
     messenger = FakeMessenger()
     repository = FakeDeliveryRepository()
     repository.source = "crm"
-    service = DealTelegramSyncService(repository=repository, messenger=messenger)
+    service = _sync_service(repository=repository, messenger=messenger)
 
     await service.deliver(_item(status="fixed"))
     first_message = messenger.sent_to(-100500)[0]
@@ -55,7 +67,7 @@ async def test_nonterminal_status_recovers_earlier_notification_from_archive() -
     repository = FakeDeliveryRepository()
     repository.source = "crm"
     repository.archived_message_id = 1960
-    service = DealTelegramSyncService(repository=repository, messenger=messenger)
+    service = _sync_service(repository=repository, messenger=messenger)
 
     await service.deliver(_item(status="awaiting_payment"))
 
@@ -75,7 +87,7 @@ async def test_exchange_completion_only_edits_cards(source: str) -> None:
     messenger = FakeMessenger()
     repository = FakeDeliveryRepository()
     repository.source = source
-    service = DealTelegramSyncService(repository=repository, messenger=messenger)
+    service = _sync_service(repository=repository, messenger=messenger)
 
     await service.deliver(_item(status="done"))
 
@@ -102,7 +114,7 @@ async def test_exchange_status_card_formats_stored_rate_without_changing_amounts
     repository = FakeDeliveryRepository()
     repository.source = source
     repository.rate = stored
-    service = DealTelegramSyncService(repository=repository, messenger=messenger)
+    service = _sync_service(repository=repository, messenger=messenger)
 
     await service.deliver(_item(status=status))
 
@@ -135,7 +147,7 @@ async def test_exchange_cards_use_current_terms_and_status_when_deal_snapshot_is
             return context
 
     messenger = FakeMessenger()
-    service = DealTelegramSyncService(repository=StaleBodyRepository(), messenger=messenger)
+    service = _sync_service(repository=StaleBodyRepository(), messenger=messenger)
 
     await service.deliver(_item(status=event_status, kind=kind))
 
@@ -152,7 +164,7 @@ async def test_delayed_older_status_cannot_replace_completed_notification() -> N
     messenger = FakeMessenger()
     repository = FakeDeliveryRepository()
     repository.current_status = "done"
-    service = DealTelegramSyncService(repository=repository, messenger=messenger)
+    service = _sync_service(repository=repository, messenger=messenger)
 
     await service.deliver(_item(status="awaiting_payment"))
 
@@ -163,7 +175,7 @@ async def test_delayed_older_status_cannot_replace_completed_notification() -> N
 @pytest.mark.asyncio
 async def test_terminal_status_strips_card_keyboards() -> None:
     messenger = FakeMessenger()
-    service = DealTelegramSyncService(
+    service = _sync_service(
         repository=FakeDeliveryRepository(),
         messenger=messenger,
     )
@@ -172,6 +184,7 @@ async def test_terminal_status_strips_card_keyboards() -> None:
 
     assert messenger.edits
     assert all(not edit.preserve_reply_markup for edit in messenger.edits)
+    assert all(edit.reply_markup is None for edit in messenger.edits)
     client_edit = next(edit for edit in messenger.edits if edit.chat_id == -100500)
     request_edit = next(edit for edit in messenger.edits if edit.chat_id == -777001)
     assert "<b>Статус</b>: <code>Проведена</code>" in (client_edit.text or "")
@@ -182,7 +195,7 @@ async def test_terminal_status_strips_card_keyboards() -> None:
 @pytest.mark.asyncio
 async def test_cash_status_uses_saved_card_texts() -> None:
     messenger = FakeMessenger()
-    service = DealTelegramSyncService(
+    service = _sync_service(
         repository=FakeCashDeliveryRepository(),
         messenger=messenger,
     )
@@ -200,7 +213,7 @@ async def test_cash_status_uses_saved_card_texts() -> None:
 @pytest.mark.asyncio
 async def test_cash_completion_notification_contains_actual_receipt_amount() -> None:
     messenger = FakeMessenger()
-    service = DealTelegramSyncService(
+    service = _sync_service(
         repository=FakeCashDeliveryRepository(),
         messenger=messenger,
     )
@@ -228,7 +241,7 @@ async def test_cash_completion_notification_contains_actual_receipt_amount() -> 
 @pytest.mark.asyncio
 async def test_cash_ready_status_is_short_in_client_card() -> None:
     messenger = FakeMessenger()
-    service = DealTelegramSyncService(
+    service = _sync_service(
         repository=FakeCashDeliveryRepository(),
         messenger=messenger,
     )
@@ -247,7 +260,7 @@ async def test_cash_ready_status_is_short_in_client_card() -> None:
 @pytest.mark.asyncio
 async def test_source_update_refreshes_cards_without_status_notification() -> None:
     messenger = FakeMessenger()
-    service = DealTelegramSyncService(
+    service = _sync_service(
         repository=FakeDeliveryRepository(),
         messenger=messenger,
     )
@@ -259,12 +272,34 @@ async def test_source_update_refreshes_cards_without_status_notification() -> No
         (-777001, 202),
     }
     assert messenger.sent == []
+    request_card = next(edit for edit in messenger.edits if edit.chat_id == -777001)
+    button = request_card.reply_markup.inline_keyboard[0][0]
+    assert (button.text, button.callback_data) == ("Занести в таблицу", "req:table_done:5051")
+
+
+async def test_source_update_of_shared_request_card_keeps_both_buttons() -> None:
+    class SharedRequestRepository(FakeDeliveryRepository):
+        async def get_deal_delivery_context(self, deal_id: int):
+            context = await super().get_deal_delivery_context(deal_id)
+            context["exchange_client_chat_id"] = context["exchange_request_chat_id"]
+            context["exchange_client_message_id"] = context["exchange_request_message_id"]
+            return context
+
+    messenger = FakeMessenger()
+    service = _sync_service(repository=SharedRequestRepository(), messenger=messenger)
+    await service.deliver(_item(status="new", kind="deal_source_updated"))
+
+    (card,) = messenger.edits
+    assert (card.chat_id, card.message_id) == (-777001, 202)
+    assert [button.callback_data for button in card.reply_markup.inline_keyboard[0]] == [
+        "req:table_done:5051", "req_cancel:12345678:5051",
+    ]
 
 
 @pytest.mark.asyncio
 async def test_balance_shortage_notifies_request_chat() -> None:
     messenger = FakeMessenger()
-    service = DealTelegramSyncService(
+    service = _sync_service(
         repository=FakeDeliveryRepository(),
         messenger=messenger,
     )
@@ -323,6 +358,7 @@ class FakeDeliveryRepository:
             "exchange_client_message_id": 101,
             "exchange_request_chat_id": -777001,
             "exchange_request_message_id": 202,
+            "exchange_table_req_id": "5051",
             "exchange_request_text": "<b>Заявка</b>: <code>12345678</code>",
             "body": {
                 "client_req_id": "12345678",

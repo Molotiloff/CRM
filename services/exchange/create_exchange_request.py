@@ -252,14 +252,7 @@ class CreateExchangeRequest(_ExchangeUseCaseBase):
                     sent_request = await messenger.send(
                         self.request_chat_id,
                         texts.request_text,
-                        reply_markup=self.keyboards.table_create(
-                            receive_code=recv_code,
-                            pay_code=pay_code,
-                            receive_amount=recv_amount,
-                            pay_amount=pay_amount,
-                            rate=rate_text,
-                            table_request_id=table_req_id,
-                        ),
+                        reply_markup=self.keyboards.table_create(table_request_id=table_req_id),
                     )
                     await self.source_links.bind_request_card(
                         request_id=str(req_id),

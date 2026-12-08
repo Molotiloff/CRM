@@ -216,11 +216,6 @@ class EditExchangeRequest(_ExchangeUseCaseBase):
                         request_message_id,
                         request_text,
                         reply_markup=None if completed else self.keyboards.table_create(
-                            receive_code=recv_code,
-                            pay_code=pay_code,
-                            receive_amount=recv_amount,
-                            pay_amount=pay_amount,
-                            rate=rate_str,
                             table_request_id=table_req_id,
                         ),
                     )
@@ -250,11 +245,6 @@ class EditExchangeRequest(_ExchangeUseCaseBase):
                         self.request_chat_id,
                         request_text,
                         reply_markup=None if completed else self.keyboards.table_create(
-                            receive_code=recv_code,
-                            pay_code=pay_code,
-                            receive_amount=recv_amount,
-                            pay_amount=pay_amount,
-                            rate=rate_str,
                             table_request_id=table_req_id,
                         ),
                     )

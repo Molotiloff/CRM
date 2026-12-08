@@ -2,18 +2,22 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Mapping
-from typing import Any
+from typing import Any, Literal
 
 from db_asyncpg.ports.workflows import (
     TgOutboxDeliveryRepositoryPort as TgOutboxDeliveryRepositoryPort,
 )
 from db_asyncpg.ports.workflows import TgOutboxItem
 from observability import bind_log_context
+from services.exchange.keyboard_port import ExchangeKeyboardPort
 from services.messaging import MessengerError, MessengerPort
 
 from .message_builder import TelegramDealMessageBuilder
 
 log = logging.getLogger(__name__)
+
+_CardRole = Literal["client", "request", "shared"]
+_CardTarget = tuple[int, int, str, _CardRole]
 
 
 class DealTelegramSyncService:
@@ -24,10 +28,12 @@ class DealTelegramSyncService:
         *,
         repository: TgOutboxDeliveryRepositoryPort,
         messenger: MessengerPort,
+        exchange_keyboards: ExchangeKeyboardPort,
         message_builder: TelegramDealMessageBuilder | None = None,
     ) -> None:
         self._repository = repository
         self._messenger = messenger
+        self._exchange_keyboards = exchange_keyboards
         self._builder = message_builder or TelegramDealMessageBuilder()
 
     async def deliver(self, item: TgOutboxItem) -> None:
@@ -65,10 +71,13 @@ class DealTelegramSyncService:
                 or context.get("deal_no")
             ),
         )
-        preserve_markup = status not in self.TERMINAL_STATUSES
-        for chat_id, message_id, base_text, client_facing in self._card_targets(
+        exchange = context.get("source_kind") == "exchange"
+        active = status not in self.TERMINAL_STATUSES
+        for chat_id, message_id, base_text, role in self._card_targets(
             context, body
         ):
+            # Omitting reply_markup on a Telegram text edit can remove the buttons.
+            markup = self._exchange_markup(context, body, role) if active and exchange else None
             try:
                 await self._messenger.edit_text(
                     chat_id=chat_id,
@@ -77,9 +86,10 @@ class DealTelegramSyncService:
                         base_text,
                         status=status,
                         payload=event_payload,
-                        client_facing=client_facing,
+                        client_facing=role == "client",
                     ),
-                    preserve_reply_markup=preserve_markup,
+                    reply_markup=markup,
+                    preserve_reply_markup=active and not exchange,
                 )
             except MessengerError as exc:
                 if not exc.benign:
@@ -179,9 +189,21 @@ class DealTelegramSyncService:
         self,
         context: Mapping[str, Any],
         body: Mapping[str, Any],
-    ) -> list[tuple[int, int, str, bool]]:
-        targets: list[tuple[int, int, str, bool]] = []
+    ) -> list[_CardTarget]:
+        targets: list[_CardTarget] = []
         if context.get("source_kind") == "exchange":
+            client_chat_id = context.get("exchange_client_chat_id")
+            client_message_id = context.get("exchange_client_message_id")
+            request_chat_id = context.get("exchange_request_chat_id")
+            request_message_id = context.get("exchange_request_message_id")
+            request_text = context.get("exchange_request_text")
+            shared = (
+                client_chat_id is not None
+                and client_message_id is not None
+                and client_chat_id == request_chat_id
+                and client_message_id == request_message_id
+            )
+
             exchange_body = dict(body)
             exchange_body.setdefault("note", context.get("comment"))
             exchange_body["client_req_id"] = (
@@ -197,19 +219,25 @@ class DealTelegramSyncService:
                 )
             else:
                 client_base = self._builder.exchange_client_base(exchange_body)
+            if shared:
+                _append_target(
+                    targets, request_chat_id, request_message_id, request_text or client_base,
+                    role="shared",
+                )
+                return targets
             _append_target(
                 targets,
-                context.get("exchange_client_chat_id"),
-                context.get("exchange_client_message_id"),
+                client_chat_id,
+                client_message_id,
                 client_base,
-                client_facing=True,
+                role="client",
             )
             _append_target(
                 targets,
-                context.get("exchange_request_chat_id"),
-                context.get("exchange_request_message_id"),
-                context.get("exchange_request_text"),
-                client_facing=False,
+                request_chat_id,
+                request_message_id,
+                request_text,
+                role="request",
             )
         elif context.get("source_kind") == "cash":
             _append_target(
@@ -217,32 +245,49 @@ class DealTelegramSyncService:
                 body.get("telegram_client_chat_id"),
                 body.get("telegram_client_message_id"),
                 body.get("telegram_client_text"),
-                client_facing=True,
+                role="client",
             )
             _append_target(
                 targets,
                 context.get("cash_request_chat_id"),
                 context.get("cash_request_message_id"),
                 body.get("telegram_request_text"),
-                client_facing=False,
+                role="request",
             )
         return list(dict.fromkeys(targets))
 
+    def _exchange_markup(
+        self, context: Mapping[str, Any], body: Mapping[str, Any], role: _CardRole
+    ) -> Any:
+        request_id = str(context.get("exchange_client_req_id") or body.get("client_req_id") or "")
+        table_id = str(context.get("exchange_table_req_id") or "")
+        if role == "client" and request_id:
+            return self._exchange_keyboards.client_cancel(
+                request_id=request_id, table_request_id=table_id or None
+            )
+        if role == "shared" and table_id and request_id:
+            return self._exchange_keyboards.request_chat(
+                request_id=request_id, table_request_id=table_id
+            )
+        if role != "client" and table_id:
+            return self._exchange_keyboards.table_create(table_request_id=table_id)
+        return None
+
 
 def _append_target(
-    targets: list[tuple[int, int, str, bool]],
+    targets: list[_CardTarget],
     chat_id: object,
     message_id: object,
     text: object,
     *,
-    client_facing: bool,
+    role: _CardRole,
 ) -> None:
     parsed_chat_id = _int_or_none(chat_id)
     parsed_message_id = _int_or_none(message_id)
     base_text = str(text or "").strip()
     if parsed_chat_id is not None and parsed_message_id is not None and base_text:
         targets.append(
-            (parsed_chat_id, parsed_message_id, base_text, client_facing)
+            (parsed_chat_id, parsed_message_id, base_text, role)
         )
 
 

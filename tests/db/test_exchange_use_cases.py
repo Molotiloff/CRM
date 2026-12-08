@@ -33,6 +33,7 @@ from services.exchange.source_link_service import ExchangeSourceLinkService
 from services.exchange.text_builder import ExchangeTextBuilder
 from services.messaging import ClientChatReplier, CollectingReplier
 from services.tg_outbox import DealTelegramSyncService
+from telegram_adapters.exchange_keyboards import AiogramExchangeKeyboardPresenter
 from tests.db.conftest import balance_of, tx_rows
 from tests.fakes import FakeExchangeKeyboardPresenter, FakeMessenger
 
@@ -642,6 +643,21 @@ class TestEditCore:
         assert await balance_of(repo, client_id, "USDT") == Decimal("1745.43")
         await edit(22, 152900)  # No balance movement, but this command still must not replay.
 
+        outbox = TgOutboxRepository(pool)
+        telegram = DealTelegramSyncService(
+            repository=outbox,
+            messenger=messenger,
+            exchange_keyboards=AiogramExchangeKeyboardPresenter(),
+        )
+        for update in await outbox.claim_batch():
+            assert update.kind == "deal_source_updated"
+            await telegram.deliver(update)
+        request_card = next(edit for edit in reversed(messenger.edits) if edit.chat_id == REQUEST_CHAT)
+        assert "152’900.00 rub" in request_card.text
+        assert request_card.reply_markup.inline_keyboard[0][0].callback_data == (
+            f"req:table_done:{created.table_req_id}"
+        )
+
         await exchange_requests_repo.mark_exchange_request_table_done(
             table_req_id=str(created.table_req_id)
         )
@@ -650,8 +666,6 @@ class TestEditCore:
             str(created.table_req_id), actor_user_id=None,
         )
         assert completed is not None and completed.status == "done"
-        outbox = TgOutboxRepository(pool)
-        telegram = DealTelegramSyncService(repository=outbox, messenger=messenger)
         status_event = next(item for item in await outbox.claim_batch()
                             if item.kind == "deal_status_changed")
         await telegram.deliver(status_event)
@@ -659,6 +673,8 @@ class TestEditCore:
         assert "152’900.00 rub" in client_card.text
         assert "1’745.43 usdt" in client_card.text
         assert "Проведена" in client_card.text
+        request_card = next(edit for edit in reversed(messenger.edits) if edit.chat_id == REQUEST_CHAT)
+        assert request_card.reply_markup is None
 
         # The command may still reference an outdated copy, even after a status refresh.
         await edit(23, 159550)
