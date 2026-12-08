@@ -16,7 +16,7 @@ _PARTNER_USDT_ALL_RE = re.compile(r"(?iu)^/баотпр(?:@\w+)?\s*$")
 
 
 class WalletCommandParser:
-    _RESERVED_NON_CURRENCY_COMMANDS = frozenset({"сообщение"})
+    _RESERVED_NON_CURRENCY_COMMANDS = frozenset({"сообщение", "инкас", "касса"})
     _CURRENCY_ALIASES = {
         "usd": "USD",
         "дол": "USD",

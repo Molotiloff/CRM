@@ -8,6 +8,7 @@ from app.office_cards import OFFICE_CARDS
 from app.runtime import BotRuntimeServices
 from db_asyncpg.repositories.aml_billing import AMLBillingRepository
 from db_asyncpg.repositories.broadcast_audience import BroadcastAudienceRepo
+from db_asyncpg.repositories.cash_vault import CashVaultRepo
 from db_asyncpg.repositories.client_closure import ClientClosureRepo
 from db_asyncpg.repositories.client_invite_links import ClientInviteLinkRepo
 from db_asyncpg.repositories.rapira_widgets import RapiraWidgetRepository
@@ -37,6 +38,7 @@ from handlers import (
     get_table_delete_router,
     get_table_done_router,
 )
+from handlers.cash_vault import CashVaultHandler
 from handlers.message_archive import MessageArchiveHandler
 from middlewares.message_archive import (
     IncomingMessageArchiveMiddleware,
@@ -45,6 +47,7 @@ from middlewares.message_archive import (
 from middlewares.silent_accounting_chats import SilentAccountingChatsMiddleware
 from middlewares.widget_query import WidgetQueryMiddleware
 from services.accounting import MidnightProfitCapitalizationJob, ProfitValuationService
+from services.accounting.cash_vault import CashVaultService
 from services.admin_client import (
     ClientBootstrapService,
     ClientDirectoryService,
@@ -292,9 +295,16 @@ def setup_handlers(
     )
     dp.include_router(payment_watch_handler.router)
 
+    cash_vault = CashVaultService(
+        CashVaultRepo(container.pool), cash_chat_id=city_cash_chats.get("екб")
+    )
+    cash_vault_handler = CashVaultHandler(
+        manager_repo, cash_vault, admin_user_ids=admin_user_list or (),
+    )
     nonzero_handler = NonZeroHandler(
         NonZeroWalletQueryService(client_wallet_tx_repo),
         silent_chat_ids=silent_accounting_chat_ids,
+        cash_vault=cash_vault,
     )
 
     services.market_ws_service = RapiraWsService()
@@ -607,6 +617,7 @@ def setup_handlers(
     if xe_handler:
         dp.include_router(xe_handler.router)
     dp.include_router(nonzero_handler.router)
+    dp.include_router(cash_vault_handler.router)
     dp.include_router(wallets_handler.router)
 
     if request_chat_id:

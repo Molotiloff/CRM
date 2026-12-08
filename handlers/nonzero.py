@@ -3,7 +3,9 @@ from aiogram import F, Router
 from aiogram.filters import Command
 from aiogram.types import CallbackQuery, Message
 
+from services.accounting.cash_vault import CashVaultService
 from services.admin_client import NonZeroWalletQueryService
+from services.number_formatting import format_amount_core
 from telegram_adapters.message_context import get_chat_name
 
 # выписки (общий модуль)
@@ -18,22 +20,39 @@ class NonZeroHandler:
            с тем же компактным выравниванием.
     Под ответом — кнопки «Выписка за месяц» и «Выписка за всё время».
     """
-    def __init__(self, service: NonZeroWalletQueryService, admin_chat_ids=None, admin_user_ids=None, *, silent_chat_ids: set[int] | None = None) -> None:
+    def __init__(
+        self,
+        service: NonZeroWalletQueryService,
+        admin_chat_ids=None,
+        admin_user_ids=None,
+        *,
+        silent_chat_ids: set[int] | None = None,
+        cash_vault: CashVaultService | None = None,
+    ) -> None:
         self.service = service
         self.silent_chat_ids = set(silent_chat_ids or ())
+        self.cash_vault = cash_vault
         self.router = Router()
         self._register()
 
     async def _cmd_give(self, message: Message) -> None:
+        command = message.text or ""
         await message.answer(
             await self.service.build_wallet_message(
-                command_text=message.text or "",
+                command_text=command,
                 chat_id=message.chat.id,
                 chat_name=get_chat_name(message),
             ),
             parse_mode="HTML",
             reply_markup=None if message.chat.id in self.silent_chat_ids else statements_kb(),
         )
+        if self.cash_vault is not None and len(command.split()) == 1:
+            balance = await self.cash_vault.balance(message.chat.id)
+            if balance is not None:
+                await message.answer(
+                    f"<b>Хранилище</b>\n\n<code>{format_amount_core(balance, 2)} RUB</code>",
+                    parse_mode="HTML",
+                )
 
     async def _cb_statement(self, cq: CallbackQuery) -> None:
         # делегируем общий обработчик выписок
