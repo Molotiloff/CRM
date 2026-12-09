@@ -95,8 +95,7 @@ CREATE TABLE IF NOT EXISTS cash_vault_transfers (
     cash_transaction_id BIGINT NOT NULL UNIQUE REFERENCES transactions(id),
     photo_file_id TEXT,
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-    UNIQUE (chat_id, message_id),
-    CHECK (direction <> 'to_vault' OR NULLIF(BTRIM(photo_file_id), '') IS NOT NULL)
+    UNIQUE (chat_id, message_id)
 );
 CREATE INDEX IF NOT EXISTS ix_cash_vault_transfers_registry_id
     ON cash_vault_transfers(cash_registry_id, id DESC);

@@ -5,7 +5,7 @@ from aiogram.types import CallbackQuery, Message
 
 from services.accounting.cash_vault import CashVaultService
 from services.admin_client import NonZeroWalletQueryService
-from services.number_formatting import format_amount_core
+from services.wallets.compact_formatter import format_wallet_compact, format_wallet_message
 from telegram_adapters.message_context import get_chat_name
 
 # выписки (общий модуль)
@@ -49,8 +49,12 @@ class NonZeroHandler:
         if self.cash_vault is not None and len(command.split()) == 1:
             balance = await self.cash_vault.balance(message.chat.id)
             if balance is not None:
+                compact = format_wallet_compact(
+                    [{"currency_code": "RUB", "balance": balance, "precision": 2}],
+                    only_nonzero=False,
+                )
                 await message.answer(
-                    f"<b>Хранилище</b>\n\n<code>{format_amount_core(balance, 2)} RUB</code>",
+                    format_wallet_message("Хранилище:", compact),
                     parse_mode="HTML",
                 )
 

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import html
 from decimal import Decimal
 
 from services.number_formatting import format_amount_core
@@ -34,3 +35,7 @@ def format_wallet_compact(rows: list[dict], *, only_nonzero: bool) -> str:
     width = max(len(a) for a, _ in items)
     lines = [f"  {amount.rjust(width)} {label}" for amount, label in items]
     return "\n".join(lines)
+
+
+def format_wallet_message(title: str, compact_rows: str) -> str:
+    return f"<code>{html.escape(title)}\n\n{html.escape(compact_rows)}</code>"

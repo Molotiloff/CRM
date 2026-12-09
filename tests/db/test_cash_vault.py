@@ -43,10 +43,12 @@ def _move(amount: str = "700.25", message_id: int = 11) -> CashVaultCommand:
     )
 
 
-async def test_vault_round_trip_preserves_rubles_and_records_cash_postings(pool, repo) -> None:
+@pytest.mark.parametrize("photo_id", [None, "telegram-photo"])
+async def test_vault_round_trip_preserves_rubles_and_records_cash_postings(pool, repo, photo_id) -> None:
     client_id, service = await _cash(repo, pool)
     assert await service.balance(EKB_CHAT) == Decimal(0)
-    first = await service.transfer(_move())
+    command = replace(_move(), photo_file_id=photo_id)
+    first = await service.transfer(command)
     assert (first.cash_balance, first.vault_balance) == (Decimal("299.75"), Decimal("700.25"))
 
     return_command = replace(
@@ -55,9 +57,9 @@ async def test_vault_round_trip_preserves_rubles_and_records_cash_postings(pool,
     second = await service.transfer(return_command)
     assert (second.cash_balance, second.vault_balance) == (Decimal("500"), Decimal("500"))
     assert await service.balance(EKB_CHAT) == Decimal("500")
-    assert (await service.transfer(_move())).repeated  # Replay an old message after another move.
+    assert (await service.transfer(command)).repeated  # Replay an old message after another move.
     with pytest.raises(DomainStateError, match="уже проводилось"):
-        await service.transfer(_move("701.00"))
+        await service.transfer(replace(command, amount=Decimal("701.00")))
 
     assert await balance_of(repo, client_id, "RUB") == Decimal("500")
     assert await balance_of(repo, client_id, "USD") == Decimal("12")
@@ -73,7 +75,7 @@ async def test_vault_round_trip_preserves_rubles_and_records_cash_postings(pool,
                ORDER BY m.id"""
         )
     assert [tuple(row) for row in rows] == [
-        (42, "telegram-photo", Decimal("-700.25"), "cash_vault", Decimal("700.25")),
+        (42, photo_id, Decimal("-700.25"), "cash_vault", Decimal("700.25")),
         (42, None, Decimal("200.25"), "cash_vault", Decimal("500")),
     ]
 

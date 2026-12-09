@@ -47,8 +47,8 @@ class CashVaultHandler:
         args = (command.args or "").strip()
         to_vault = command.command.casefold() == "инкас"
         if _AMOUNT_RE.fullmatch(args) is None:
-            instruction = "/инкас <сумма> в подписи к фото денег" if to_vault else "/касса <сумма>"
-            await message.answer(f"Использование: {instruction}. Например: 10000 или 10000,50.")
+            name = "/инкас" if to_vault else "/касса"
+            await message.answer(f"Использование: {name} <сумма>. Например: {name} 10000,50.")
             return
         amount = Decimal(args.replace(",", "."))
         try:

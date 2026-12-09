@@ -1,10 +1,9 @@
 from __future__ import annotations
 
-import html
 import re
 
 from db_asyncpg.ports.workflows import ClientWalletTransactionRepositoryPort
-from services.wallets.compact_formatter import format_wallet_compact
+from services.wallets.compact_formatter import format_wallet_compact, format_wallet_message
 
 _DISPLAY_NAMES_RU = {
     "USD": "дол",
@@ -71,9 +70,7 @@ class NonZeroWalletQueryService:
                 "precision": int(acc.get("precision", 2)),
             }]
             compact_one = format_wallet_compact(single_row, only_nonzero=False)
-            safe_title = html.escape(f"Средств у {chat_name}:")
-            safe_rows = html.escape(compact_one)
-            return f"<code>{safe_title}\n\n{safe_rows}</code>"
+            return format_wallet_message(f"Средств у {chat_name}:", compact_one)
 
         renamed = []
         for row in rows:
@@ -85,6 +82,4 @@ class NonZeroWalletQueryService:
         if compact == "Пусто":
             return "Все счета нулевые. Посмотреть всё: /кошелек"
 
-        safe_title = html.escape(f"Средств у {chat_name}:")
-        safe_rows = html.escape(compact)
-        return f"<code>{safe_title}\n\n{safe_rows}</code>"
+        return format_wallet_message(f"Средств у {chat_name}:", compact)

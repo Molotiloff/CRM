@@ -12,6 +12,7 @@ from aiogram.types import Chat, Message, PhotoSize, Update, User
 from handlers.cash_vault import CashVaultHandler
 from handlers.nonzero import NonZeroHandler
 from services.accounting.cash_vault import CashVaultDirection, CashVaultService, CashVaultTransfer
+from services.admin_client import NonZeroWalletQueryService
 from services.wallets.command_parser import WalletCommandParser
 
 EKB_CHAT = -10007801
@@ -22,7 +23,7 @@ EKB_CHAT = -10007801
     [
         ("/инкас 100,50", True, EKB_CHAT, 42, False, CashVaultDirection.TO_VAULT, None),
         ("/касса 25", False, EKB_CHAT, 44, True, CashVaultDirection.TO_CASH, None),
-        ("/инкас 100", False, EKB_CHAT, 42, False, None, "Прикрепите фото"),
+        ("/инкас 100", False, EKB_CHAT, 42, False, CashVaultDirection.TO_VAULT, None),
         ("/касса 25", False, -10007802, 42, False, None, "только в чате кассы Екатеринбурга"),
         ("/касса 25", False, EKB_CHAT, 44, False, None, "только для менеджеров"),
         ("/касса -25", False, EKB_CHAT, 42, False, None, "Использование"),
@@ -64,31 +65,40 @@ async def test_vault_commands_dispatch_from_text_and_photo(
         repository.transfer.assert_awaited_once()
         command = repository.transfer.call_args.args[0]
         assert command.direction == direction
-        assert command.amount == (Decimal("100.50") if photo else Decimal("25"))
+        assert command.amount == Decimal(text.split()[1].replace(",", "."))
         assert command.actor_tg_user_id == user_id
         assert command.photo_file_id == ("photo" if photo else None)
         assert "Хранилище" in answer.call_args.args[0]
 
 
 @pytest.mark.parametrize(
-    ("chat_id", "text", "vault_message"),
-    [(EKB_CHAT, "/дай", True), (EKB_CHAT, "/дай RUB", False), (-10007802, "/дай", False)],
+    ("chat_id", "text", "balance", "vault_text"),
+    [
+        (EKB_CHAT, "/дай", Decimal("0"), "<code>Хранилище:\n\n  0.00 руб</code>"),
+        (EKB_CHAT, "/дай", Decimal("4321.50"), "<code>Хранилище:\n\n  4’321.50 руб</code>"),
+        (EKB_CHAT, "/дай RUB", Decimal("0"), None),
+        (-10007802, "/дай", Decimal("0"), None),
+    ],
 )
-async def test_only_plain_give_in_ekb_has_a_second_message(chat_id, text, vault_message) -> None:
-    vault_repo = SimpleNamespace(balance=AsyncMock(return_value=Decimal(0)))
+async def test_only_plain_give_in_ekb_has_a_second_message(chat_id, text, balance, vault_text) -> None:
+    vault_repo = SimpleNamespace(balance=AsyncMock(return_value=balance))
+    wallet_repo = SimpleNamespace(
+        ensure_client=AsyncMock(return_value=1),
+        snapshot_wallet=AsyncMock(return_value=[{"currency_code": "RUB", "balance": "1234.56", "precision": 2}]),
+    )
     handler = NonZeroHandler(
-        SimpleNamespace(build_wallet_message=AsyncMock(return_value="Обычный кошелёк")),
+        NonZeroWalletQueryService(wallet_repo),
         cash_vault=CashVaultService(vault_repo, cash_chat_id=EKB_CHAT),
     )
     message = SimpleNamespace(
         chat=SimpleNamespace(id=chat_id, title="Касса"), text=text, answer=AsyncMock(),
     )
     await handler._cmd_give(message)
-    assert message.answer.call_args_list[0].args[0] == "Обычный кошелёк"
-    if vault_message:
+    assert message.answer.call_args_list[0].args[0] == "<code>Средств у Касса:\n\n  1’234.56 руб</code>"
+    if vault_text is not None:
         assert len(message.answer.call_args_list) == 2
-        assert "Хранилище" in message.answer.call_args.args[0]
-        assert "0.00 RUB" in message.answer.call_args.args[0]
+        assert message.answer.call_args.args == (vault_text,)
+        assert message.answer.call_args.kwargs == {"parse_mode": "HTML"}
     else:
         assert len(message.answer.call_args_list) == 1
         vault_repo.balance.assert_not_awaited()

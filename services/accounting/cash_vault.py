@@ -61,8 +61,4 @@ class CashVaultService:
             or amount != amount.quantize(Decimal("0.01"))
         ):
             raise DomainValidationError("Укажите положительную сумму в рублях, не более двух знаков после запятой.")
-        if command.direction is CashVaultDirection.TO_VAULT and not (
-            command.photo_file_id and command.photo_file_id.strip()
-        ):
-            raise DomainValidationError("Прикрепите фото денег и укажите /инкас <сумма> в подписи.")
         return await self._repository.transfer(command)
