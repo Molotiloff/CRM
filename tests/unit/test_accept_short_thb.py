@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from datetime import UTC, datetime
 from decimal import Decimal
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
@@ -69,6 +70,7 @@ async def test_short_exchange_accepts_thb_with_other_currencies(
 async def test_short_exchange_passes_thb_to_request_creation() -> None:
     service = _service()
     service.create_exchange_request.execute_core = AsyncMock()
+    sent_at = datetime(2026, 12, 13, 18, 59, 59, tzinfo=UTC)
 
     await service.execute_command(
         AcceptShortCommand(
@@ -77,6 +79,7 @@ async def test_short_exchange_passes_thb_to_request_creation() -> None:
             message_id=10,
             text="/пр 1000 обат 1000/2.7",
             actor_name="Менеджер",
+            sent_at=sent_at,
         ),
         messenger=FakeMessenger(),
         replier=CollectingReplier(),
@@ -86,3 +89,4 @@ async def test_short_exchange_passes_thb_to_request_creation() -> None:
     assert params.recv_code == "RUB"
     assert params.pay_code == "THB"
     assert params.pay_amount_expr == "1000/2.7"
+    assert params.created_at == sent_at

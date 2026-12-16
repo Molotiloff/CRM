@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass, replace
+from datetime import datetime
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 from typing import TypedDict
 
@@ -77,6 +78,7 @@ class AcceptShortCommand:
     text: str
     actor_name: str
     reply: ExchangeReplyContext | None = None
+    sent_at: datetime | None = None
 
 
 class AcceptShortService:
@@ -357,6 +359,7 @@ class AcceptShortService:
                 creator_name=command.actor_name,
                 note=parsed.user_note,
                 reply_to_message_id=command.message_id,
+                created_at=command.sent_at,
             ),
             messenger=messenger,
             replier=replier,

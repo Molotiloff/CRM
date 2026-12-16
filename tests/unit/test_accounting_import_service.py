@@ -1,10 +1,12 @@
 from __future__ import annotations
 
 from decimal import Decimal
+from typing import NoReturn
 
 import pytest
 
 from domain import DomainValidationError
+from services.accounting.firm_position_service import FirmPositionAccountingService
 from services.accounting.import_models import AccountingImportManifest
 from services.accounting.import_service import AccountingImportService
 
@@ -34,6 +36,44 @@ async def test_import_accepts_historical_expense_refund() -> None:
     result = await service.run(manifest, dry_run=True)
 
     assert result.control_totals == {"expense.RUB.amount": Decimal("-8660")}
+
+
+@pytest.mark.parametrize(
+    ("fields", "error"),
+    [
+        ({}, None),
+        ({"currency": "rub", "sourceRef": "manual_confirmation:17"}, None),
+        ({"currency": "USDT"}, "only supports RUB"),
+        ({"sourceRef": " "}, "Invalid capital import sourceRef"),
+        ({"sourceRef": 17}, "Invalid capital import sourceRef"),
+    ],
+)
+async def test_capital_import_dry_run_validates_currency_and_source(
+    fields: dict[str, object], error: str | None,
+) -> None:
+    def open_uow() -> NoReturn:
+        raise AssertionError("dry-run opened a UoW")
+
+    service = AccountingImportService(
+        open_uow, position_service=FirmPositionAccountingService(open_uow),
+    )
+    manifest = AccountingImportManifest.from_dict(
+        {
+            "sourceName": "capital-import-validation",
+            "cutoverAt": "2026-08-26T00:00:00+05:00",
+            "records": [{
+                "key": "capital-1",
+                "kind": "capital",
+                "payload": {"owner": "Test owner", "date": "2026-08-26", "amount": "-10", **fields},
+            }],
+        }
+    )
+    if error is not None:
+        with pytest.raises(DomainValidationError, match=error):
+            await service.run(manifest, dry_run=True)
+    else:
+        result = await service.run(manifest, dry_run=True)
+        assert result.control_totals == {"capital.RUB.amount": Decimal("-10")}
 
 
 @pytest.mark.asyncio

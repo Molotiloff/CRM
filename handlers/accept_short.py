@@ -120,6 +120,7 @@ class AcceptShortHandler:
                     text=message.text or "",
                     actor_name=_actor_name(message),
                     reply=reply,
+                    sent_at=message.date,
                 ),
                 messenger=AiogramMessenger(bot),
                 replier=AiogramMessageReplier(message),

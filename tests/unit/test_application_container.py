@@ -80,6 +80,17 @@ async def test_container_builds_shared_api_and_telegram_graph() -> None:
     assert container.accounting.cash_chat_registry is not None
     assert container.accounting.wallet_facts is not None
     assert container.accounting.manual_cash is not None
+    assert container.capital.owners is not None
+    assert container.capital.wallets is not None
+    assert container.capital.statement_access is not None
+    assert container.capital.statements is not None
+    assert container.capital.transfers is not None
+    assert container.capital.direct_facts is not None
+    assert container.capital.direct_transfers is not None
+    assert container.capital.fixed_interest is not None
+    assert container.capital.profit_split is not None
+    assert container.capital.payout_posting is not None
+    assert container.capital.payout_corrections is not None
     assert runtime.tg_outbox_worker is not None
     assert runtime.tg_outbox_worker._metrics is container.metrics
     assert runtime.payment_watch_poller is not None

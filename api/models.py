@@ -1,18 +1,9 @@
 from __future__ import annotations
 
-from enum import StrEnum
-
 from pydantic import BaseModel, Field
 
+from domain.user_role import UserRole as UserRole
 from observability import MetricsSnapshot
-
-
-class UserRole(StrEnum):
-    cashier = "cashier"
-    manager = "manager"
-    accountant = "accountant"
-    owner = "owner"
-    admin = "admin"
 
 
 class ApiUser(BaseModel):

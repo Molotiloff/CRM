@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from contextlib import nullcontext
+from datetime import UTC, datetime
 from decimal import Decimal
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
@@ -9,7 +11,7 @@ import pytest
 from gutils import requests_sheet
 from gutils.requests_sheet import MAIN_RATE_CELL_MAP
 from services.admin_client.client_bootstrap_service import ClientBootstrapService
-from services.request_table.table_done_service import RequestTableDoneService, TableDonePayload
+from services.request_table.table_done_service import RequestTableDoneService
 
 
 async def test_start_adds_thb_to_existing_client_wallet() -> None:
@@ -74,22 +76,28 @@ async def test_cross_currency_trade_uses_current_main_rate_cells(
     gateway = TradeGatewayStub()
     service = RequestTableDoneService(sheets_gateway=gateway)
 
-    await service.write_by_payload(
-        payload=TableDonePayload(
-            req_id=123,
-            in_cur=in_cur,
-            out_cur=out_cur,
-            in_amt=Decimal("100"),
-            out_amt=Decimal("10"),
-            rate=Decimal("10"),
-        ),
-        message_dt=None,
+    repo = SimpleNamespace(
+        table_write_lock=lambda _: nullcontext(),
+        get_exchange_request_link_by_table_req_id=AsyncMock(return_value={
+            "table_req_id": "123",
+            "table_in_cur": in_cur,
+            "table_out_cur": out_cur,
+            "table_in_amount": Decimal("100"),
+            "table_out_amount": Decimal("10"),
+            "table_rate": Decimal("10"),
+            "created_at": datetime(2026, 12, 13, 18, 59, tzinfo=UTC),
+        }),
+        mark_exchange_request_table_done=AsyncMock(return_value=True),
+    )
+    await service.write_exchange_request_once(
+        table_req_id="123", repo=repo, deal_service=None,
     )
 
     assert gateway.read_calls == [(rate_code, rate_cell)]
     assert [row["currency"] for row in gateway.buy_rows] == [buy_currency]
     assert [row["out_currency"] for row in gateway.sale_rows] == [sale_currency]
     assert gateway.buy_rows[0]["request_id"] == gateway.sale_rows[0]["request_id"] == 123
+    assert gateway.buy_rows[0]["created_at"].isoformat() == "2026-12-13T23:59:00+05:00"
     assert gateway.write_order == (
         ["Покупка", "Продажа"] if out_cur == "USDT" else ["Продажа", "Покупка"]
     )

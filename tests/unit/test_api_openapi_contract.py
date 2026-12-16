@@ -4,7 +4,17 @@ from fastapi import FastAPI
 from fastapi.routing import APIRoute
 
 from api.models import ApiUser, HealthResponse, LoginResponse, MetricsResponse
-from api.routers import auth, balances, clients, dashboard, deals, health, manual_cash
+from api.routers import (
+    auth,
+    balances,
+    clients,
+    dashboard,
+    deals,
+    health,
+    interest_expenses,
+    manual_cash,
+    turnover,
+)
 from api.schemas.balances import BalancesSnapshotResponse
 from api.schemas.clients import ClientDto, ClientsPageResponse, ClientTransactionsResponse
 from api.schemas.dashboard import DashboardResponse, DashboardShadowReportDto
@@ -15,7 +25,9 @@ from api.schemas.deals import (
     DealsPageResponse,
     SettlementResolutionResponse,
 )
+from api.schemas.interest_expenses import InterestExpensesResponse
 from api.schemas.manual_cash import ManualCashMoveDto, ManualCashSnapshotResponse
+from api.schemas.turnover import TurnoverResponse
 
 RouteKey = tuple[str, str]
 
@@ -28,6 +40,8 @@ API_ROUTERS = (
     clients.router,
     balances.router,
     dashboard.router,
+    turnover.router,
+    interest_expenses.router,
     manual_cash.router,
     deals.router,
 )
@@ -46,6 +60,8 @@ EXPECTED_SUCCESS_MODELS: dict[RouteKey, tuple[int, object]] = {
     ),
     ("GET", "/api/v1/balances"): (200, BalancesSnapshotResponse),
     ("GET", "/api/v1/dashboard"): (200, DashboardResponse),
+    ("GET", "/api/v1/turnover"): (200, TurnoverResponse),
+    ("GET", "/api/v1/expenses/interest"): (200, InterestExpensesResponse),
     ("GET", "/api/v1/dashboard/shadow-reports/{report_id}"): (
         200,
         DashboardShadowReportDto,
@@ -97,6 +113,8 @@ EXPECTED_ERROR_STATUSES: dict[RouteKey, frozenset[int]] = {
     ("GET", "/api/v1/clients/{client_id}/transactions"): frozenset({401, 404}),
     ("GET", "/api/v1/balances"): AUTH_ERRORS,
     ("GET", "/api/v1/dashboard"): frozenset({401, 403, 503}),
+    ("GET", "/api/v1/turnover"): ROLE_ERRORS,
+    ("GET", "/api/v1/expenses/interest"): frozenset({400, 401, 403}),
     ("GET", "/api/v1/dashboard/shadow-reports/{report_id}"): frozenset(
         {401, 403, 404}
     ),

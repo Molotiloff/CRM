@@ -586,7 +586,6 @@ async def write_exchange_deal_to_table(
         table_req_id=table_req_id,
         repo=repo,
         deal_service=service,
-        message_dt=deal.created_at,
         actor_user_id=user.id,
     )
     return build_deal_details(await service.get_deal(deal_id))

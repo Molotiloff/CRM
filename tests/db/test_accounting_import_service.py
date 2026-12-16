@@ -1,11 +1,13 @@
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from decimal import Decimal
 
+import asyncpg
 import pytest
 
 from db_asyncpg.uow import AsyncpgUnitOfWork
+from domain import DomainStateError
 from services.accounting.firm_position_service import FirmPositionAccountingService
 from services.accounting.import_models import AccountingImportManifest
 from services.accounting.import_service import AccountingImportService
@@ -140,6 +142,58 @@ async def test_import_resumes_from_committed_checkpoint(pool, monkeypatch) -> No
     assert (result.applied_count, result.repeated_count, result.checkpoint) == (1, 1, 2)
     async with pool.acquire() as connection:
         assert await connection.fetchval("SELECT COUNT(*) FROM expenses") == 2
+
+
+async def test_capital_import_reuses_matching_manual_movement(pool: asyncpg.Pool) -> None:
+    service = _service(pool)
+    source_ref = "manual_confirmation:17"
+    async with pool.acquire() as connection:
+        owner_id = await connection.fetchval(
+            "INSERT INTO capital_owners (name) VALUES ('Test owner') RETURNING id"
+        )
+        move_id = await connection.fetchval(
+            """
+            INSERT INTO capital_moves (
+                owner_id, amount, move_at, kind, source_ref, idempotency_key, comment
+            ) VALUES ($1, 500, $2, 'deposit', $3, 'manual:17', 'Manual confirmation')
+            RETURNING id
+            """,
+            owner_id, date(2026, 8, 26), source_ref,
+        )
+
+    manifest = _capital_manifest(source_ref=source_ref, amount="500")
+    await service.run(manifest)
+    repeat = await service.run(manifest)
+    assert (repeat.applied_count, repeat.repeated_count) == (0, 1)
+
+    with pytest.raises(DomainStateError, match="Capital import source conflicts"):
+        await service.run(_capital_manifest(source_ref=source_ref, amount="501"))
+
+    async with pool.acquire() as connection:
+        moves = await connection.fetch("SELECT id, kind, amount, comment, idempotency_key FROM capital_moves")
+        assert [tuple(move) for move in moves] == [
+            (move_id, "deposit", Decimal("500"), "Manual confirmation", "manual:17")
+        ]
+        records = await connection.fetch("SELECT target_table, target_id FROM accounting_import_records")
+        assert [tuple(record) for record in records] == [("capital_moves", move_id)]
+
+
+def _capital_manifest(*, source_ref: str, amount: str) -> AccountingImportManifest:
+    return AccountingImportManifest.from_dict(
+        {
+            "sourceName": "capital-import-test",
+            "cutoverAt": "2026-08-26T00:00:00+05:00",
+            "records": [{
+                "key": f"capital-{amount}",
+                "kind": "capital",
+                "payload": {
+                    "owner": "Test owner", "date": "2026-08-26", "amount": amount,
+                    "sourceRef": source_ref,
+                },
+            }],
+            "expectedTotals": {"capital.RUB.amount": amount},
+        }
+    )
 
 
 def _manifest() -> AccountingImportManifest:

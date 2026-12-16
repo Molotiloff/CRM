@@ -162,6 +162,7 @@ class Config:
     message_archive_download_queue_size: int = 500
     message_archive_export_workers: int = 1
     message_archive_export_part_bytes: int = 45 * 1024 * 1024
+    capital_chat_id: int | None = None
 
     @classmethod
     def from_env(cls) -> "Config":
@@ -216,6 +217,9 @@ class Config:
         schedule_chat_ids = _parse_ids_set(os.getenv("SCHEDULE_CHAT_IDS"))
         rate_orders_chat_id = _parse_int(os.getenv("RATE_ORDERS_CHAT_ID"))
         best_change_chat_id = _parse_int(os.getenv("BEST_CHANGE_CHAT_ID"))
+        capital_chat_id = _parse_int(os.getenv("CAPITAL_CHAT_ID")) or None
+        if capital_chat_id is not None and capital_chat_id > 0:
+            raise RuntimeError("CAPITAL_CHAT_ID должен быть ID закрытой группы Telegram.")
 
         default_city = (os.getenv("DEFAULT_CITY", "екб") or "екб").strip().lower()
 
@@ -357,6 +361,7 @@ class Config:
             schedule_chat_ids=schedule_chat_ids,
             rate_orders_chat_id=rate_orders_chat_id,
             best_change_chat_id=best_change_chat_id,
+            capital_chat_id=capital_chat_id,
             default_city=default_city,
             city_cash_chat_map=city_cash_chat_map,
             moscow_poets_chat_id=moscow_poets_chat_id,

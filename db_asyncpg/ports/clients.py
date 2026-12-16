@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from dataclasses import dataclass
 from typing import Any, Protocol
 
 
@@ -36,3 +37,14 @@ class WalletRepositoryPort(Protocol):
     async def snapshot_wallet(self, client_id: int) -> list[dict[str, Any]]: ...
 
     async def balances_by_client(self) -> list[dict[str, Any]]: ...
+
+
+@dataclass(frozen=True, slots=True)
+class ActiveClientWallet:
+    client_id: int
+    chat_id: int
+    name: str
+
+
+class ActiveClientWalletRepositoryPort(Protocol):
+    async def get_active_wallet(self, client_id: int, *, lock: bool = False) -> ActiveClientWallet | None: ...

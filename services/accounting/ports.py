@@ -87,7 +87,7 @@ class AccountingImportRepositoryPort(Protocol):
 
     async def capital(
         self, *, owner: str, amount: Decimal, move_at: date,
-        monthly_rate: Decimal | None, idempotency_key: str,
+        monthly_rate: Decimal | None, idempotency_key: str, source_ref: str | None = None,
     ) -> int: ...
 
     async def expense(

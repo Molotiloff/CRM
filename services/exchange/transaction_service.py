@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass
+from datetime import datetime
 from decimal import Decimal
 
 from domain import DealStatus, DomainStateError
@@ -43,6 +44,7 @@ class CreateExchangeTransaction:
     pay_idempotency_key: str
     tracked_currency_codes: frozenset[str] | None = None
     deal_command: DealCreateCommand | None = None
+    created_at: datetime | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -137,6 +139,7 @@ class ExchangeTransactionService:
                 table_out_amount=command.pay_amount,
                 table_rate=command.rate,
                 status="active",
+                created_at=command.created_at,
             )
             if command.deal_command is not None:
                 deal, _ = await unit_of_work.deals.create_deal_idempotent(

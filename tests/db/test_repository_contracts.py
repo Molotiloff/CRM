@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from datetime import UTC, datetime
 from decimal import Decimal
 
 from db_asyncpg.repositories.clients import ClientsRepo
@@ -53,6 +54,7 @@ async def test_narrow_client_and_transaction_repositories_share_ledger_contract(
 
 async def test_exchange_request_repository_preserves_partial_upsert_contract(pool) -> None:
     repository = ExchangeRequestsRepo(pool)
+    created_at = datetime(2026, 12, 13, 18, 59, 59, tzinfo=UTC)
     await repository.upsert_exchange_request_link(
         client_req_id="R0-EXCHANGE",
         table_req_id="501",
@@ -61,6 +63,7 @@ async def test_exchange_request_repository_preserves_partial_upsert_contract(poo
         table_in_cur="USDT",
         table_in_amount=Decimal("100"),
         status="active",
+        created_at=created_at,
     )
     await repository.upsert_exchange_request_link(
         client_req_id="R0-EXCHANGE",
@@ -68,6 +71,7 @@ async def test_exchange_request_repository_preserves_partial_upsert_contract(poo
         request_chat_id=-100903,
         request_message_id=20,
         status="cancelled",
+        created_at=datetime(2026, 12, 13, 19, 0, 1, tzinfo=UTC),
     )
 
     by_client_id = await repository.get_exchange_request_link(client_req_id="R0-EXCHANGE")
@@ -80,6 +84,7 @@ async def test_exchange_request_repository_preserves_partial_upsert_contract(poo
     assert by_client_id["request_chat_id"] == -100903
     assert by_client_id["request_message_id"] == 20
     assert by_client_id["status"] == "cancelled"
+    assert by_client_id["created_at"] == created_at
 
 
 async def test_exchange_table_lock_serializes_other_connections(pool) -> None:

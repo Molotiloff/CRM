@@ -13,6 +13,8 @@ from services.crm.client_transfer_models import (
     ClientTransferResult,
 )
 
+from .cash_chat_registry import includes_cash_account
+
 
 class ClientTransferRepository:
     """Post both client wallet legs and their CRM deal in one transaction."""
@@ -56,16 +58,9 @@ class ClientTransferRepository:
                 if sender["id"] == recipient["id"]:
                     raise DomainValidationError("Нельзя перевести средства самому себе")
 
-                cash_scoped = await connection.fetchval(
-                    """SELECT EXISTS (
-                           SELECT 1 FROM cash_chat_registry
-                           WHERE is_active AND client_id=ANY($1::bigint[])
-                             AND (cash_currency_codes IS NULL OR $2=ANY(cash_currency_codes))
-                       )""",
-                    [sender["id"], recipient["id"]],
-                    command.currency.upper(),
-                )
-                if cash_scoped:
+                if await includes_cash_account(
+                    connection, client_ids=(sender["id"], recipient["id"]), currency_code=command.currency.upper(),
+                ):
                     raise DomainValidationError(
                         "Этот счёт учитывается как касса, а не как клиентский баланс"
                     )

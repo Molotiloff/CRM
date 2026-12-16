@@ -5,6 +5,7 @@ from dataclasses import replace
 from decimal import Decimal
 
 from db_asyncpg.repositories.base import ConnectionBoundRepo
+from db_asyncpg.repositories.payment_event_lock import usdt_claimed_by_capital
 from domain import SettlementReviewStatus
 from domain.accounting_flows import SettlementResolution
 from services.payment_watch.settlement_models import (
@@ -70,6 +71,8 @@ class DealSettlementRepo(ConnectionBoundRepo):
 
     async def claim_main_event(self, transfer: ConfirmedTransfer) -> PaymentEventClaim:
         async with self._connection() as con:
+            if transfer.token_symbol.upper() == "USDT" and await usdt_claimed_by_capital(con, transfer.tx_hash):
+                raise BlockchainEventAlreadyClaimedError("Перевод USDT уже связан с прямой операцией капитала.")
             row = await con.fetchrow(
                 """
                 INSERT INTO payment_watch_events (

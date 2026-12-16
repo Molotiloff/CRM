@@ -288,6 +288,7 @@ class AccountingImportsRepo(ConnectionBoundRepo):
         move_at: date,
         monthly_rate: Decimal | None,
         idempotency_key: str,
+        source_ref: str | None = None,
     ) -> int:
         async with self._connection() as connection:
             owner_id = await connection.fetchval(
@@ -303,18 +304,42 @@ class AccountingImportsRepo(ConnectionBoundRepo):
             )
             move_id = await connection.fetchval(
                 """
-                INSERT INTO capital_moves(owner_id, amount, move_at, comment, idempotency_key)
-                VALUES ($1, $2, $3, 'Accounting import', $4)
-                ON CONFLICT (idempotency_key) WHERE idempotency_key IS NOT NULL
-                DO UPDATE SET idempotency_key = EXCLUDED.idempotency_key
+                INSERT INTO capital_moves(
+                    owner_id, amount, move_at, currency_code, comment, idempotency_key, source_ref
+                )
+                VALUES ($1, $2, $3, 'RUB', 'Accounting import', $4, $5)
+                ON CONFLICT DO NOTHING
                 RETURNING id
                 """,
                 int(owner_id),
                 amount,
                 move_at,
                 idempotency_key,
+                source_ref,
             )
-        return int(move_id)
+            if move_id is not None:
+                return int(move_id)
+
+            # A matching source can already belong to a manual posting. Keep its audit data.
+            matches = await connection.fetch(
+                """
+                SELECT id, (
+                    owner_id = $1 AND amount = $2::numeric(38,8) AND move_at = $3
+                    AND currency_code = 'RUB'
+                    AND ($5::text IS NULL OR source_ref IS NOT DISTINCT FROM $5)
+                ) AS matches_payload
+                FROM capital_moves
+                WHERE idempotency_key = $4 OR source_ref = $5
+                """,
+                int(owner_id),
+                amount,
+                move_at,
+                idempotency_key,
+                source_ref,
+            )
+            if len(matches) != 1 or not matches[0]["matches_payload"]:
+                raise DomainStateError("Capital import source conflicts with an existing movement")
+            return int(matches[0]["id"])
 
     async def expense(
         self,

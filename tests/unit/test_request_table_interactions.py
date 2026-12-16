@@ -1,7 +1,8 @@
 from __future__ import annotations
 
-from datetime import UTC, datetime
 from decimal import Decimal
+
+import pytest
 
 from services.messaging import CollectingReplier
 from services.request_table.delete_interaction_service import (
@@ -13,7 +14,7 @@ from services.request_table.done_interaction_service import (
 from services.request_table.message_builder import RequestTableMessageBuilder
 from services.request_table.models import RequestTableCallbackCommand
 from services.request_table.session_store import RequestTableSessionStore
-from services.request_table.table_done_service import TableDonePayload, TableDoneResult
+from services.request_table.table_done_service import RequestTableDoneService, TableDoneResult
 from tests.fakes import FakeMessenger
 
 
@@ -26,6 +27,11 @@ class ExchangeRequestRepoStub:
     def __init__(self) -> None:
         self.marked: tuple[str, bool] | None = None
 
+    async def get_exchange_request_link(self, *, client_req_id: str) -> dict[str, int] | None:
+        if client_req_id != "12345678":
+            return None
+        return {"request_chat_id": 100, "request_message_id": 200, "table_req_id": 10}
+
     async def mark_exchange_request_table_done(
         self,
         *,
@@ -36,27 +42,12 @@ class ExchangeRequestRepoStub:
 
 
 class DoneServiceStub:
-    @staticmethod
-    def parse_callback_payload(data: str) -> TableDonePayload | None:
-        if data != "req:table_done:10":
-            return None
-        return TableDonePayload(
-            req_id=10,
-            in_cur="RUB",
-            out_cur="USDT",
-            in_amt=Decimal("8000"),
-            out_amt=Decimal("100"),
-            rate=Decimal("80"),
-        )
-
-    @staticmethod
-    def parse_table_req_id(data: str) -> None:
-        return None
+    parse_table_req_id = staticmethod(RequestTableDoneService.parse_table_req_id)
 
     @staticmethod
     async def write_exchange_request_once(
         *, table_req_id: str, repo: ExchangeRequestRepoStub,
-        deal_service: object, message_dt: datetime | None,
+        deal_service: object,
     ) -> TableDoneResult:
         assert table_req_id == "10"
         await repo.mark_exchange_request_table_done(
@@ -71,22 +62,6 @@ class DoneServiceStub:
             rate=Decimal("80"),
         )
 
-    @staticmethod
-    async def write_by_payload(
-        *,
-        payload: TableDonePayload,
-        message_dt: datetime | None,
-    ) -> TableDoneResult:
-        return TableDoneResult(
-            sheet_type="Продажа",
-            in_cur=payload.in_cur,
-            out_cur=payload.out_cur,
-            in_amt=payload.in_amt,
-            out_amt=payload.out_amt,
-            rate=payload.rate,
-        )
-
-
 class SheetsGatewayStub:
     async def delete_rows_by_request_id(self, **kwargs: object) -> dict[str, int]:
         return {"Покупка": 1, "Продажа": 2}
@@ -99,13 +74,17 @@ def command(data: str) -> RequestTableCallbackCommand:
     return RequestTableCallbackCommand(
         chat_id=100,
         message_id=200,
-        message_text="Заявка #10",
-        message_dt=datetime(2026, 8, 11, tzinfo=UTC),
+        message_text="Заявка: 12345678",
         callback_data=data,
     )
 
 
-async def test_done_interaction_uses_messaging_ports() -> None:
+@pytest.mark.parametrize("data", [
+    "req:table_done:10",
+    "req:table_done:10:RUB:USDT:8000:100:80",
+    "req:table_done:RUB:USDT:8000:100:80",
+])
+async def test_done_interaction_uses_messaging_ports(data: str) -> None:
     repo = ExchangeRequestRepoStub()
     messenger = FakeMessenger()
     replier = CollectingReplier()
@@ -120,7 +99,7 @@ async def test_done_interaction_uses_messaging_ports() -> None:
     )
 
     await service.handle(
-        command("req:table_done:10"),
+        command(data),
         messenger=messenger,
         replier=replier,
     )

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Mapping
 from typing import Any
 
 from db_asyncpg.ports.workflows import TgOutboxDeliveryRepositoryPort, TgOutboxRepositoryPort
@@ -9,6 +10,13 @@ from db_asyncpg.repositories.base import ConnectionBoundRepo
 
 
 class TgOutboxRepository(ConnectionBoundRepo, TgOutboxRepositoryPort, TgOutboxDeliveryRepositoryPort):
+    async def enqueue(self, *, kind: str, payload: Mapping[str, object], dedup_key: str) -> None:
+        async with self._connection() as con:
+            await con.execute(
+                "INSERT INTO tg_outbox (kind, payload, dedup_key) VALUES ($1, $2::jsonb, $3)",
+                kind, json.dumps(dict(payload)), dedup_key,
+            )
+
     async def find_archived_deal_status_message(
         self, chat_id: int, request_id: str
     ) -> int | None:

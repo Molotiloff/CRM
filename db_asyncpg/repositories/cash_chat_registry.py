@@ -1,9 +1,28 @@
 from __future__ import annotations
 
+from collections.abc import Sequence
+
+import asyncpg
+
 from domain import DomainStateError
 from services.accounting.models import CashChatBinding, CashChatRegistrySyncResult
 
 from .base import ConnectionBoundRepo
+
+
+async def includes_cash_account(
+    connection: asyncpg.Connection, *, client_ids: Sequence[int], currency_code: str,
+) -> bool:
+    return bool(await connection.fetchval(
+        """
+        SELECT EXISTS (
+            SELECT 1 FROM cash_chat_registry
+            WHERE is_active AND client_id=ANY($1::bigint[])
+              AND (cash_currency_codes IS NULL OR $2=ANY(cash_currency_codes))
+        )
+        """,
+        client_ids, currency_code,
+    ))
 
 
 class CashChatRegistryRepo(ConnectionBoundRepo):

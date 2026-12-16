@@ -125,7 +125,8 @@ class DashboardReadRepository(ConnectionBoundRepo):
                                   )
                             ))
                             AS manual_rub_cash,
-                        (SELECT COALESCE(SUM(amount), 0) FROM capital_moves)
+                        COALESCE((SELECT balance FROM capital_balances
+                                  WHERE currency_code = 'RUB'), 0)
                             AS invested_capital,
                         (SELECT COALESCE(SUM(profit), 0) FROM deals
                           WHERE status = 'done') AS income,

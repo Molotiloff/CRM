@@ -3,6 +3,9 @@
 The default mode is read-only. Pass --apply explicitly after reviewing checksum
 and control totals. Source-specific XLSX extraction stays outside the accounting
 service and only has to produce this stable manifest contract.
+
+Capital records are RUB. When a fact has a capital movement in the operational
+ledger, supply its exact source_ref as payload.sourceRef to reuse the movement.
 """
 
 from __future__ import annotations

@@ -11,6 +11,7 @@ from services.accounting.models import (
 )
 
 from .base import ConnectionBoundRepo
+from .payment_event_lock import usdt_claimed_by_capital
 
 _COLUMNS = """
     id, deal_id, qty, idempotency_key, settlement_status, created_at,
@@ -118,6 +119,11 @@ class ProfitAccrualsRepo(ConnectionBoundRepo):
         received_at: datetime,
     ) -> ProfitAccrual:
         async with self._connection() as connection:
+            tx_hash = await connection.fetchval(
+                "SELECT tx_hash FROM payment_watch_events WHERE id=$1 AND token_symbol='USDT'", payment_event_id,
+            )
+            if tx_hash is not None and await usdt_claimed_by_capital(connection, tx_hash):
+                raise DomainStateError("Перевод USDT уже связан с прямой операцией капитала.")
             row = await connection.fetchrow(
                 f"""
                 UPDATE profit_usdt_accruals

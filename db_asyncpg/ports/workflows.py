@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Protocol
@@ -30,6 +31,10 @@ class TgOutboxRepositoryPort(Protocol):
     ) -> None: ...
 
     async def count_pending(self, *, max_attempts: int) -> int: ...
+
+
+class TgOutboxWriterPort(Protocol):
+    async def enqueue(self, *, kind: str, payload: Mapping[str, object], dedup_key: str) -> None: ...
 
 
 class TgOutboxDeliveryRepositoryPort(Protocol):

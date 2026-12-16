@@ -1,12 +1,12 @@
 from __future__ import annotations
 
 import logging
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterable
 from typing import Any
 
 from aiogram import BaseMiddleware, Bot
 from aiogram.client.session.middlewares.base import NextRequestMiddlewareType
-from aiogram.methods import SendMediaGroup, TelegramMethod
+from aiogram.methods import SendMediaGroup, SendMessage, TelegramMethod
 from aiogram.types import InputMediaPhoto, Message
 
 from services.message_archive.archive_service import MessageArchiveService
@@ -17,8 +17,9 @@ log = logging.getLogger("message_archive.middleware")
 
 
 class IncomingMessageArchiveMiddleware(BaseMiddleware):
-    def __init__(self, service: MessageArchiveService) -> None:
+    def __init__(self, service: MessageArchiveService, *, excluded_chat_ids: Iterable[int] = ()) -> None:
         self.service = service
+        self._excluded_chat_ids = frozenset(excluded_chat_ids)
 
     async def __call__(
         self,
@@ -26,7 +27,7 @@ class IncomingMessageArchiveMiddleware(BaseMiddleware):
         event: Any,
         data: dict[str, Any],
     ) -> Any:
-        if isinstance(event, Message):
+        if isinstance(event, Message) and event.chat.id not in self._excluded_chat_ids:
             try:
                 await self.service.archive(
                     AiogramMessageArchiveNormalizer.normalize(event, outbound=False)
@@ -41,8 +42,9 @@ class IncomingMessageArchiveMiddleware(BaseMiddleware):
 
 
 class OutgoingMessageArchiveMiddleware:
-    def __init__(self, service: MessageArchiveService) -> None:
+    def __init__(self, service: MessageArchiveService, *, excluded_chat_ids: Iterable[int] = ()) -> None:
         self.service = service
+        self._excluded_chat_ids = frozenset(excluded_chat_ids)
 
     async def __call__(
         self,
@@ -51,6 +53,8 @@ class OutgoingMessageArchiveMiddleware:
         method: TelegramMethod[Any],
     ) -> Any:
         result = await make_request(bot, method)
+        if isinstance(method, SendMessage) and method.protect_content is True:
+            return result
         messages: list[Message] = []
         if isinstance(result, Message):
             messages.append(result)
@@ -65,6 +69,8 @@ class OutgoingMessageArchiveMiddleware:
             for item in method.media
         )
         for message in messages:
+            if message.chat.id in self._excluded_chat_ids:
+                continue
             try:
                 archived = AiogramMessageArchiveNormalizer.normalize(
                     message, outbound=True, telegram_only_photos=telegram_only_album,

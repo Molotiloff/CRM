@@ -1,9 +1,11 @@
 from contextlib import asynccontextmanager
+from datetime import UTC, datetime
 from decimal import Decimal
 from itertools import permutations
 
 import pytest
 
+from gutils.requests_sheet import SheetsWriteError
 from services.request_table.table_done_service import RequestTableDoneService
 
 
@@ -16,6 +18,7 @@ class RequestRepo:
             "table_in_amount": recv_amount,
             "table_out_amount": pay_amount,
             "table_rate": "80",
+            "created_at": datetime(2026, 12, 13, 19, 0, tzinfo=UTC),
             "is_table_done": False,
             "status": "active",
         }
@@ -81,16 +84,18 @@ async def test_purchase_and_sale_written_only_once(
     deals = DealService()
     service = RequestTableDoneService(sheets_gateway=gateway)
     first = await service.write_exchange_request_once(
-        table_req_id="98765", repo=repo, deal_service=deals, message_dt=None
+        table_req_id="98765", repo=repo, deal_service=deals
     )
     repeated = await service.write_exchange_request_once(
-        table_req_id="98765", repo=repo, deal_service=deals, message_dt=None
+        table_req_id="98765", repo=repo, deal_service=deals
     )
     assert first is not None
     assert repeated is None
     assert len(gateway.buy) == buy_count
     assert len(gateway.sale) == sale_count
     assert deals.calls == ["98765", "98765"]
+    for row in gateway.buy + gateway.sale:
+        assert row["created_at"].isoformat() == "2026-12-14T00:00:00+05:00"
     if gateway.buy:
         assert gateway.buy[0]["amount"] == Decimal(recv_amount)
     if gateway.sale:
@@ -100,3 +105,18 @@ async def test_purchase_and_sale_written_only_once(
         assert gateway.buy[0]["currency"] == "EUR"
     if pay == "EUR500" and gateway.sale:
         assert gateway.sale[0]["out_currency"] == "EUR"
+
+
+async def test_missing_creation_time_does_not_write_to_sheets() -> None:
+    repo = RequestRepo("RUB", "USDT", "1000", "10")
+    del repo.row["created_at"]
+    gateway = Gateway()
+    service = RequestTableDoneService(sheets_gateway=gateway)
+
+    with pytest.raises(SheetsWriteError, match="время создания"):
+        await service.write_exchange_request_once(
+            table_req_id="98765", repo=repo, deal_service=None
+        )
+
+    assert not gateway.buy and not gateway.sale
+    assert repo.row["is_table_done"] is False

@@ -5,7 +5,7 @@ from datetime import UTC, datetime
 from unittest.mock import AsyncMock
 
 import pytest
-from aiogram.methods import SendMediaGroup
+from aiogram.methods import SendMediaGroup, SendMessage
 from aiogram.types import BufferedInputFile, Chat, InputMediaPhoto, Message, PhotoSize
 
 from middlewares.message_archive import (
@@ -63,6 +63,20 @@ def test_outgoing_middleware_archives_message_after_successful_request() -> None
 
     assert result is message
     assert service.calls == [True]
+
+
+async def test_excluded_chat_and_protected_statement_bypass_the_general_archive() -> None:
+    service = _ArchiveService()
+    message = _message()
+    incoming = IncomingMessageArchiveMiddleware(service, excluded_chat_ids={message.chat.id})
+    outgoing = OutgoingMessageArchiveMiddleware(service, excluded_chat_ids={message.chat.id})
+    business_handler = AsyncMock(return_value="handled")
+    sender = AsyncMock(return_value=message)
+    assert await incoming(business_handler, message, {}) == "handled"
+    assert await outgoing(sender, None, SendMessage(chat_id=10, text="Capital workspace")) is message
+    outgoing = OutgoingMessageArchiveMiddleware(service)
+    assert await outgoing(sender, None, SendMessage(chat_id=10, text="Personal statement", protect_content=True)) is message
+    assert service.calls == []
 
 
 @pytest.mark.parametrize("generated", [False, True])

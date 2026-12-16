@@ -6,21 +6,13 @@ from fastapi import Depends, HTTPException, Request, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
 from config import Config
+from domain.user_role import ROLE_LEVELS as ROLE_LEVELS
 
 from .auth import AuthError, decode_access_token
 from .models import ApiUser, UserRole
 from .repositories import UserRepository
 
 bearer_scheme = HTTPBearer(auto_error=False)
-
-ROLE_LEVELS: dict[UserRole, int] = {
-    UserRole.cashier: 10,
-    UserRole.manager: 20,
-    UserRole.accountant: 30,
-    UserRole.owner: 40,
-    UserRole.admin: 50,
-}
-
 
 def get_config(request: Request) -> Config:
     return request.app.state.config

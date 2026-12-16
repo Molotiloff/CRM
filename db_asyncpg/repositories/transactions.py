@@ -1,16 +1,40 @@
 from __future__ import annotations
 
 from datetime import date, datetime
-from decimal import Decimal
+from decimal import Decimal, localcontext
 from typing import Any
 
+from asyncpg import Connection
 from asyncpg.exceptions import UniqueViolationError
 
+from db_asyncpg.ports.ledger import WalletAccountSnapshot
 from db_asyncpg.repositories.base import BaseRepo
 from db_asyncpg.utils import SqlParams, quantize_amount, to_upper
 
 
 class TransactionsRepo(BaseRepo):
+    @staticmethod
+    async def _read_active_account(
+        con: Connection, client_id: int, currency_code: str, *, lock: bool,
+    ) -> WalletAccountSnapshot | None:
+        row = await con.fetchrow(
+            """
+            SELECT id, precision, balance FROM client_accounts
+            WHERE client_id=$1 AND currency_code=$2 AND is_active=TRUE
+            """ + (" FOR UPDATE" if lock else ""),
+            client_id, to_upper(currency_code),
+        )
+        if row is None:
+            return None
+        precision = int(row["precision"]) if row["precision"] is not None else 2
+        return WalletAccountSnapshot(row["id"], precision, Decimal(row["balance"]))
+
+    async def get_active_account(
+        self, client_id: int, currency_code: str, *, lock: bool = False,
+    ) -> WalletAccountSnapshot | None:
+        async with self._connection() as con:
+            return await self._read_active_account(con, client_id, currency_code, lock=lock)
+
     async def _apply_delta(
         self,
         *,
@@ -36,25 +60,17 @@ class TransactionsRepo(BaseRepo):
                         if exist:
                             return exist["id"]
 
-                    acc = await con.fetchrow(
-                        """
-                        SELECT id, precision, balance
-                        FROM client_accounts
-                        WHERE client_id=$1 AND currency_code=$2 AND is_active=TRUE
-                        FOR UPDATE
-                        """,
-                        client_id, code,
-                    )
-                    if not acc:
+                    acc = await self._read_active_account(con, client_id, code, lock=True)
+                    if acc is None:
                         raise KeyError("account not found")
 
-                    prec = int(acc["precision"]) if acc["precision"] is not None else 2
-                    qamount = quantize_amount(amount, prec)
-                    new_balance = quantize_amount(Decimal(acc["balance"]) + qamount, prec)
+                    with localcontext(prec=40):
+                        qamount = quantize_amount(amount, acc.precision)
+                        new_balance = quantize_amount(acc.balance + qamount, acc.precision)
 
                     await con.execute(
                         "UPDATE client_accounts SET balance=$1 WHERE id=$2",
-                        new_balance, acc["id"],
+                        new_balance, acc.account_id,
                     )
 
                     txn_at_norm = self._normalize_dt(txn_at) if txn_at is not None else None
@@ -67,7 +83,7 @@ class TransactionsRepo(BaseRepo):
                         VALUES ($1, $2, COALESCE($3::timestamptz, NOW()), $4, $5, $6, $7, $8, $9, $10)
                         RETURNING id
                         """,
-                        client_id, acc["id"], txn_at_norm, qamount, new_balance,
+                        client_id, acc.account_id, txn_at_norm, qamount, new_balance,
                         group_id, actor_id, comment, source, idempotency_key,
                     )
                     return rec["id"]
@@ -90,7 +106,7 @@ class TransactionsRepo(BaseRepo):
     async def withdraw(self, **kwargs) -> int:
         if "amount" in kwargs:
             kwargs = dict(kwargs)
-            kwargs["amount"] = -Decimal(str(kwargs["amount"]))
+            kwargs["amount"] = Decimal(str(kwargs["amount"])).copy_negate()
         return await self._apply_delta(**kwargs)
 
     async def get_transaction_by_idempotency_key(

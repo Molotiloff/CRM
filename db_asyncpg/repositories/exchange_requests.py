@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from datetime import datetime
 from typing import Any
 
 from db_asyncpg.repositories.base import ConnectionBoundRepo
@@ -70,6 +71,7 @@ class ExchangeRequestsRepo(ConnectionBoundRepo):
         table_rate: Any | None = None,
         is_table_done: bool | None = None,
         status: str | None = None,
+        created_at: datetime | None = None,
     ) -> None:
         async with self._connection() as con:
             async with con.transaction():
@@ -90,12 +92,14 @@ class ExchangeRequestsRepo(ConnectionBoundRepo):
                         table_rate,
                         is_table_done,
                         status,
+                        created_at,
                         updated_at
                     )
                     VALUES (
                         $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12,
                         COALESCE($13, FALSE),
                         COALESCE($14, 'active'),
+                        COALESCE($15::timestamptz, now()),
                         now()
                     )
                     ON CONFLICT (client_req_id) DO UPDATE SET
@@ -128,6 +132,7 @@ class ExchangeRequestsRepo(ConnectionBoundRepo):
                     table_rate,
                     is_table_done,
                     status,
+                    created_at,
                 )
 
     async def get_exchange_request_link(self, *, client_req_id: str) -> dict[str, Any] | None:

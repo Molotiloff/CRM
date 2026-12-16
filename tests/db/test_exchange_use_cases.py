@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from datetime import UTC, datetime
 from decimal import Decimal
 from functools import partial
 
@@ -97,6 +98,23 @@ PLAIN_CARD = "Заявка: 12345678\nПолучаем: 100 usdt\nКурс: 90\n
 
 
 class TestCreateCore:
+    async def test_crm_creation_uses_db_time(
+        self, cash_request_repo, exchange_requests_repo, pool, client_id,
+    ) -> None:
+        service = AcceptShortService(
+            **_common_deps(cash_request_repo, pool, exchange_requests_repo),
+            deal_registrar=_deal_registrar(pool),
+        )
+        result = await service.create_request(
+            _create_params(source="crm"), messenger=FakeMessenger(),
+            replier=CollectingReplier(),
+        )
+        assert result.ok and result.req_id
+        link = await exchange_requests_repo.get_exchange_request_link(client_req_id=result.req_id)
+        deal = await DealRepository(pool).get_by_exchange_request_id(result.req_id)
+        assert link is not None and deal is not None
+        assert link["created_at"] == deal.created_at
+
     @pytest.mark.parametrize(
         ("receive_code", "receive_expr", "pay_code", "pay_expr", "rub_balance", "thb_balance"),
         [
@@ -607,12 +625,14 @@ class TestEditCore:
             deal_registrar=_deal_registrar(pool),
         )
         messenger = FakeMessenger()
+        sent_at = datetime(2026, 12, 13, 18, 59, 59, tzinfo=UTC)
         created = await service.create_request(
             _create_params(
                 recv_code="RUB",
                 recv_amount_expr="153500",
                 pay_code="USDT",
                 pay_amount_expr="153500/87.95",
+                created_at=sent_at,
                 recv_is_deposit=False,
                 pay_is_withdraw=False,
             ),
@@ -633,6 +653,7 @@ class TestEditCore:
                     chat_id=CLIENT_CHAT, chat_name="Тестовый чат",
                     message_id=message_id, text=f"/пр {amount} от {amount}/87.6",
                     actor_name="Менеджер", reply=stale_reply,
+                    sent_at=datetime(2026, 12, 13, 19, 0, tzinfo=UTC),
                 ),
                 messenger=messenger,
                 replier=CollectingReplier(),
@@ -642,6 +663,10 @@ class TestEditCore:
         assert await balance_of(repo, client_id, "RUB") == Decimal("-152900")
         assert await balance_of(repo, client_id, "USDT") == Decimal("1745.43")
         await edit(22, 152900)  # No balance movement, but this command still must not replay.
+        original = await exchange_requests_repo.get_exchange_request_link(
+            client_req_id=str(created.req_id)
+        )
+        assert original is not None and original["created_at"] == sent_at
 
         outbox = TgOutboxRepository(pool)
         telegram = DealTelegramSyncService(

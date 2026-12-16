@@ -1,7 +1,16 @@
 from __future__ import annotations
 
+from dataclasses import dataclass
 from datetime import date, datetime
+from decimal import Decimal
 from typing import Any, Protocol
+
+
+@dataclass(frozen=True, slots=True)
+class WalletAccountSnapshot:
+    account_id: int
+    precision: int
+    balance: Decimal
 
 
 class TransactionRepositoryPort(Protocol):
@@ -34,6 +43,12 @@ class TransactionRepositoryPort(Protocol):
         since: datetime | date | str | None = None,
         until: datetime | date | str | None = None,
     ) -> list[dict[str, Any]]: ...
+
+
+class TransactionalWalletRepositoryPort(TransactionRepositoryPort, Protocol):
+    async def get_active_account(
+        self, client_id: int, currency_code: str, *, lock: bool = False,
+    ) -> WalletAccountSnapshot | None: ...
 
 
 class ActCounterRepositoryPort(Protocol):

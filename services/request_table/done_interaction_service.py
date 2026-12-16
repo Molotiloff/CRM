@@ -7,6 +7,7 @@ from db_asyncpg.ports.exchange import ExchangeRequestRepositoryPort
 from gutils.requests_sheet import SheetsWriteError
 from observability import bind_log_context, logged_operation
 from services.crm.deal_service import DealService
+from services.exchange.card_parser import extract_request_id
 from services.messaging import (
     MessengerError,
     MessengerPort,
@@ -21,7 +22,7 @@ from services.request_table.message_builder import RequestTableMessageBuilder
 from services.request_table.models import RequestTableCallbackCommand
 from services.request_table.session_store import RequestTableSessionStore
 from services.request_table.sheets_trade_gateway import AsyncSheetsTradeGateway
-from services.request_table.table_done_service import RequestTableDoneService, TableDonePayload
+from services.request_table.table_done_service import RequestTableDoneService
 
 
 class RequestTableDoneInteractionService:
@@ -71,15 +72,17 @@ class RequestTableDoneInteractionService:
             await replier.alert("Статус уже проставлен.", modal=False)
             return
 
-        parsed = await self._payload_from_callback_or_db(command.callback_data)
-        if not parsed:
+        table_req_id = self.done_service.parse_table_req_id(command.callback_data)
+        if table_req_id is None:
+            table_req_id = await self._table_id_from_legacy_card(command)
+        if table_req_id is None:
             logging.error("Invalid table_done callback payload: %r", command.callback_data)
             await replier.alert(
                 "Не удалось найти параметры заявки в БД. В таблицу не записано.",
                 modal=True,
             )
             return
-        bind_log_context(request_id=parsed.req_id)
+        bind_log_context(request_id=table_req_id)
 
         try:
             await messenger.edit_reply_markup(
@@ -97,18 +100,9 @@ class RequestTableDoneInteractionService:
 
         self.session_store.add_pending(self._SCOPE, key)
         try:
-            if parsed.req_id is not None:
-                result = await self.done_service.write_exchange_request_once(
-                    table_req_id=str(parsed.req_id),
-                    repo=self.repo,
-                    deal_service=self.deal_service,
-                    message_dt=command.message_dt,
-                )
-            else:
-                result = await self.done_service.write_by_payload(
-                    payload=parsed,
-                    message_dt=command.message_dt,
-                )
+            result = await self.done_service.write_exchange_request_once(
+                table_req_id=table_req_id, repo=self.repo, deal_service=self.deal_service
+            )
         except SheetsWriteError as e:
             logging.exception("Sheets write failed: %s", e)
             error_text = str(e).lower()
@@ -159,16 +153,19 @@ class RequestTableDoneInteractionService:
             modal=False,
         )
 
-    async def _payload_from_callback_or_db(self, data: str) -> TableDonePayload | None:
-        parsed = self.done_service.parse_callback_payload(data)
-        if parsed:
-            return parsed
-
-        table_req_id = self.done_service.parse_table_req_id(data)
-        if not table_req_id:
+    async def _table_id_from_legacy_card(self, command: RequestTableCallbackCommand) -> str | None:
+        parts = command.callback_data.split(":")
+        if parts[:2] != ["req", "table_done"] or len(parts) != 7:
             return None
-
-        row = await self.repo.get_exchange_request_link_by_table_req_id(table_req_id=table_req_id)
-        if not row:
+        request_id = extract_request_id(command.message_text)
+        if request_id is None:
             return None
-        return self.done_service.payload_from_db_row(row)
+        row = await self.repo.get_exchange_request_link(client_req_id=request_id)
+        if (
+            row is None
+            or row.get("request_chat_id") != command.chat_id
+            or row.get("request_message_id") != command.message_id
+            or not row.get("table_req_id")
+        ):
+            return None
+        return str(row["table_req_id"])

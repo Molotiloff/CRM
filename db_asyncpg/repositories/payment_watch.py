@@ -4,6 +4,8 @@ from datetime import datetime
 from decimal import Decimal
 
 from db_asyncpg.repositories.base import BaseRepo
+from db_asyncpg.repositories.payment_event_lock import usdt_claimed_by_capital
+from domain import DomainStateError
 
 
 class PaymentWatchRepo(BaseRepo):
@@ -137,6 +139,8 @@ class PaymentWatchRepo(BaseRepo):
         block_ts_norm = self._normalize_dt(block_ts)
         async with self._connection() as con:
             async with con.transaction():
+                if token_symbol.upper() == "USDT" and await usdt_claimed_by_capital(con, tx_hash):
+                    raise DomainStateError("Перевод USDT уже связан с прямой операцией капитала.")
                 row = await con.fetchrow(
                     """
                     INSERT INTO payment_watch_events (

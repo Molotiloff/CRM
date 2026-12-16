@@ -12,7 +12,7 @@ from observability import (
 )
 from services.lifecycle import ManagedTaskLifecycle
 
-from .service import DealTelegramSyncService
+from .routing import TgOutboxDeliveryPort
 
 log = logging.getLogger(__name__)
 
@@ -22,7 +22,7 @@ class TgOutboxWorker(ManagedTaskLifecycle):
         self,
         *,
         repository: TgOutboxRepositoryPort,
-        delivery_service: DealTelegramSyncService,
+        delivery_service: TgOutboxDeliveryPort,
         interval_seconds: int = 2,
         batch_size: int = 20,
         max_attempts: int = 5,

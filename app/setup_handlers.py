@@ -38,6 +38,7 @@ from handlers import (
     get_table_delete_router,
     get_table_done_router,
 )
+from handlers.capital import CapitalHandler
 from handlers.cash_vault import CashVaultHandler
 from handlers.message_archive import MessageArchiveHandler
 from middlewares.message_archive import (
@@ -113,6 +114,7 @@ from services.request_table.message_builder import RequestTableMessageBuilder
 from services.request_table.session_store import RequestTableSessionStore
 from services.request_table.table_done_service import RequestTableDoneService
 from services.tg_outbox import DealTelegramSyncService, TgOutboxWorker
+from services.tg_outbox.routing import InterestCreditTelegramDelivery, TgOutboxDeliveryRouter
 from services.wallets import WalletInteractionService, WalletService
 from services.xe_api import ConverterAPIService
 from telegram_adapters import (
@@ -161,8 +163,13 @@ def setup_handlers(
     silent_accounting_chat_ids = {
         int(chat_id)
         for chat_id in (config.moscow_poets_chat_id, config.moscow_bs_chat_id)
-        if chat_id is not None
+        if chat_id is not None and chat_id != config.capital_chat_id
     }
+    capital_chat_ids = {config.capital_chat_id} if config.capital_chat_id is not None else set()
+    capital = CapitalHandler(
+        container.capital, manager_repo, chat_id=config.capital_chat_id, admin_user_ids=config.admin_ids,
+    )
+    dp.include_router(capital.router)
 
     services = BotRuntimeServices()
     services.client_invite_link_backfill = ClientInviteLinkBackfill(
@@ -190,14 +197,14 @@ def setup_handlers(
             runtime=archive_metrics,
             media_queue=archive_media,
         )
-        incoming_archive = IncomingMessageArchiveMiddleware(archive_service)
+        incoming_archive = IncomingMessageArchiveMiddleware(archive_service, excluded_chat_ids=capital_chat_ids)
         dp.message.outer_middleware(incoming_archive)
         dp.edited_message.outer_middleware(incoming_archive)
         dp.channel_post.outer_middleware(incoming_archive)
         dp.edited_channel_post.outer_middleware(incoming_archive)
         dp.business_message.outer_middleware(incoming_archive)
         dp.edited_business_message.outer_middleware(incoming_archive)
-        bot.session.middleware(OutgoingMessageArchiveMiddleware(archive_service))
+        bot.session.middleware(OutgoingMessageArchiveMiddleware(archive_service, excluded_chat_ids=capital_chat_ids))
 
         archive_handler = MessageArchiveHandler(
             bot=bot,
@@ -224,10 +231,13 @@ def setup_handlers(
     tg_outbox_repository = container.crm_repositories.tg_outbox
     services.tg_outbox_worker = TgOutboxWorker(
         repository=tg_outbox_repository,
-        delivery_service=DealTelegramSyncService(
-            repository=tg_outbox_repository,
-            messenger=container.messenger,
-            exchange_keyboards=AiogramExchangeKeyboardPresenter(),
+        delivery_service=TgOutboxDeliveryRouter(
+            deals=DealTelegramSyncService(
+                repository=tg_outbox_repository,
+                messenger=container.messenger,
+                exchange_keyboards=AiogramExchangeKeyboardPresenter(),
+            ),
+            interest=InterestCreditTelegramDelivery(container.messenger),
         ),
         metrics=container.metrics,
     )
@@ -580,7 +590,7 @@ def setup_handlers(
         manager_repo,
         broadcast_service=BroadcastService(
             repo=client_repo,
-            excluded_chat_ids=silent_accounting_chat_ids,
+            excluded_chat_ids=silent_accounting_chat_ids | capital_chat_ids,
             inactive_audience=BroadcastAudienceRepo(container.pool) if config.message_archive_enabled else None,
             staff_user_ids=admin_user_list or [],
         ),

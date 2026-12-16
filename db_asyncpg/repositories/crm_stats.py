@@ -178,11 +178,10 @@ class CrmStatsRepo(ConnectionBoundRepo):
                 SELECT o.id AS owner_id,
                        o.name,
                        o.monthly_rate,
-                       COALESCE(SUM(m.amount), 0) AS invested
+                       COALESCE(b.balance, 0) AS invested
                 FROM capital_owners o
-                LEFT JOIN capital_moves m ON m.owner_id = o.id
+                LEFT JOIN capital_owner_balances b ON b.owner_id = o.id AND b.currency_code = 'RUB'
                 WHERE o.is_active
-                GROUP BY 1, 2, 3
                 ORDER BY 4 DESC
                 """
             )
@@ -231,7 +230,8 @@ class CrmStatsRepo(ConnectionBoundRepo):
                         ))                                                  AS client_rub,
                     (SELECT COALESCE(SUM(balance), 0) FROM internal_accounts
                       WHERE is_active AND currency_code = 'RUB')            AS internal_rub,
-                    (SELECT COALESCE(SUM(amount), 0) FROM capital_moves)    AS capital_invested,
+                    COALESCE((SELECT balance FROM capital_balances
+                              WHERE currency_code = 'RUB'), 0)             AS capital_invested,
                     (SELECT COALESCE(SUM(profit), 0) FROM deals
                       WHERE status = 'done')                                AS deals_profit_total,
                     (SELECT COALESCE(SUM(amount), 0) FROM expenses)         AS expenses_total

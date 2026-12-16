@@ -12,7 +12,18 @@ from config import Config
 
 from . import ws
 from .exception_handlers import register_exception_handlers
-from .routers import auth, balances, clients, dashboard, deals, fulfillments, health, manual_cash
+from .routers import (
+    auth,
+    balances,
+    clients,
+    dashboard,
+    deals,
+    fulfillments,
+    health,
+    interest_expenses,
+    manual_cash,
+    turnover,
+)
 
 
 class CRMFastAPI(FastAPI):
@@ -41,6 +52,8 @@ def create_api_app(
     app.state.client_queries = container.api_queries.clients
     app.state.balance_queries = container.api_queries.balances
     app.state.dashboard_queries = container.api_queries.dashboard
+    app.state.capital_statements = container.capital.statements
+    app.state.interest_expenses = container.capital.interest_expenses
     app.state.deal_repository = crm_repositories.deals
     app.state.deal_event_bus = crm_services.event_bus
     app.state.deal_service = crm_services.deals
@@ -66,6 +79,8 @@ def create_api_app(
     app.include_router(clients.router)
     app.include_router(balances.router)
     app.include_router(dashboard.router)
+    app.include_router(turnover.router)
+    app.include_router(interest_expenses.router)
     app.include_router(manual_cash.router)
     app.include_router(deals.router)
     app.include_router(fulfillments.router)

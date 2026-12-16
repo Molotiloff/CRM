@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from db_asyncpg.ports.clients import ActiveClientWallet
 from db_asyncpg.repositories.base import ConnectionBoundRepo
 from db_asyncpg.utils import to_upper
 
@@ -11,6 +12,17 @@ class ClientClosedError(ValueError):
 
 
 class ClientsRepo(ConnectionBoundRepo):
+    async def get_active_wallet(self, client_id: int, *, lock: bool = False) -> ActiveClientWallet | None:
+        async with self._connection() as con:
+            row = await con.fetchrow(
+                "SELECT id, chat_id, name FROM clients WHERE id=$1 AND is_active AND closed_at IS NULL"
+                + (" FOR SHARE" if lock else ""),
+                client_id,
+            )
+        if row is None:
+            return None
+        return ActiveClientWallet(row["id"], row["chat_id"], row["name"])
+
     async def update_client_chat_id(self, *, client_id: int, new_chat_id: int) -> None:
         async with self._connection() as con:
             async with con.transaction():

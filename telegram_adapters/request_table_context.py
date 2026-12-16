@@ -15,6 +15,5 @@ def request_table_callback_command(
         chat_id=message.chat.id,
         message_id=message.message_id,
         message_text=getattr(message, "text", None) or "",
-        message_dt=getattr(message, "date", None),
         callback_data=callback.data or "",
     )

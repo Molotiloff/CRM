@@ -231,6 +231,8 @@ CREATE INDEX IF NOT EXISTS idx_payment_watch_events_watch_created
     ON payment_watch_events(watch_id, created_at, id);
 CREATE UNIQUE INDEX IF NOT EXISTS uq_payment_watch_events_tx_hash
     ON payment_watch_events(tx_hash);
+CREATE INDEX IF NOT EXISTS idx_payment_watch_events_normalized_hash
+    ON payment_watch_events(LOWER(tx_hash));
 
 
 -- Ордера по курсу (срабатывают при достижении target_ask) -----------------------
@@ -685,8 +687,31 @@ CREATE TABLE IF NOT EXISTS delivery_postings (
 CREATE TABLE IF NOT EXISTS capital_owners (
     id BIGSERIAL PRIMARY KEY,
     name TEXT NOT NULL UNIQUE,
-    monthly_rate NUMERIC(9,4),                   -- «Залог под %» в месяц (0.02, 0.025…); NULL = без выплат
-    is_active BOOLEAN NOT NULL DEFAULT TRUE
+    monthly_rate NUMERIC(9,4),                   -- историческая ставка из таблицы
+    is_active BOOLEAN NOT NULL DEFAULT TRUE,
+    main_wallet_client_id BIGINT REFERENCES clients(id),
+    payout_kind TEXT,
+    wallet_binding_version BIGINT NOT NULL DEFAULT 0,
+    CONSTRAINT ck_capital_owners_payout_kind CHECK (payout_kind IN ('fixed_interest', 'profit_share')),
+    CONSTRAINT ck_capital_owners_wallet_binding_version CHECK (wallet_binding_version >= 0)
+);
+CREATE TABLE IF NOT EXISTS capital_wallet_binding_history (
+    owner_id BIGINT NOT NULL REFERENCES capital_owners(id),
+    version BIGINT NOT NULL CHECK (version > 0),
+    previous_client_id BIGINT REFERENCES clients(id),
+    client_id BIGINT NOT NULL REFERENCES clients(id),
+    changed_by_tg_user_id BIGINT NOT NULL CHECK (changed_by_tg_user_id > 0),
+    changed_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    PRIMARY KEY (owner_id, version),
+    CHECK (previous_client_id IS DISTINCT FROM client_id)
+);
+CREATE TABLE IF NOT EXISTS capital_statement_access (
+    owner_id BIGINT PRIMARY KEY REFERENCES capital_owners(id),
+    telegram_user_id BIGINT CHECK (telegram_user_id > 0),
+    version BIGINT NOT NULL CHECK (version > 0),
+    confirmed_by_tg_user_id BIGINT NOT NULL CHECK (confirmed_by_tg_user_id > 0),
+    confirmed_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    CONSTRAINT uq_capital_statement_access_telegram_user_id UNIQUE (telegram_user_id)
 );
 CREATE TABLE IF NOT EXISTS capital_moves (       -- журнал вкладов/выводов (знаковая сумма, как в листе)
     id BIGSERIAL PRIMARY KEY,
@@ -694,20 +719,105 @@ CREATE TABLE IF NOT EXISTS capital_moves (       -- журнал вкладов/
     amount NUMERIC(38,8) NOT NULL,               -- + вклад / − вывод
     move_at DATE NOT NULL DEFAULT CURRENT_DATE,
     comment TEXT,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     idempotency_key TEXT,
-    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    currency_code TEXT NOT NULL DEFAULT 'RUB',
+    kind TEXT NOT NULL DEFAULT 'legacy',
+    manual_rub_rate NUMERIC(38,8),
+    rub_rate NUMERIC(38,8) GENERATED ALWAYS AS (
+        CASE WHEN currency_code = 'RUB' THEN 1 ELSE manual_rub_rate END
+    ) STORED NOT NULL,
+    source_ref TEXT,                             -- общий ключ источника для импорта и ручной записи
+    wallet_transaction_id BIGINT UNIQUE REFERENCES transactions(id),
+    actor_tg_user_id BIGINT CHECK (actor_tg_user_id > 0),
+    rub_valuation NUMERIC(38,2),
+    CONSTRAINT uq_capital_moves_source_ref UNIQUE (source_ref),
+    CONSTRAINT ck_capital_moves_source_ref
+        CHECK (source_ref = BTRIM(source_ref) AND source_ref <> ''),
+    CONSTRAINT ck_capital_moves_currency_rate CHECK (
+        (currency_code = 'RUB' AND manual_rub_rate IS NULL)
+        OR (currency_code = 'USDT' AND manual_rub_rate IS NOT NULL
+            AND manual_rub_rate > 0 AND manual_rub_rate <> 'NaN'::numeric)
+    ),
+    CONSTRAINT ck_capital_moves_kind CHECK (
+        (kind = 'legacy' AND currency_code = 'RUB') OR
+        (source_ref IS NOT NULL AND idempotency_key IS NOT NULL AND BTRIM(idempotency_key) <> ''
+         AND amount <> 'NaN'::numeric
+         AND ((kind = 'deposit' AND amount > 0) OR (kind = 'withdrawal' AND amount < 0)))
+    ),
+    CONSTRAINT ck_capital_moves_wallet_transfer CHECK (
+        wallet_transaction_id IS NULL OR (
+            kind IN ('deposit', 'withdrawal') AND actor_tg_user_id IS NOT NULL
+            AND source_ref = 'wallet_transaction:' || wallet_transaction_id::text
+            AND ((rub_valuation IS NOT NULL) = (currency_code = 'USDT' AND kind = 'deposit'))
+        )
+    ),
+    CONSTRAINT ck_capital_moves_rub_valuation CHECK (
+        rub_valuation IS NULL OR (
+            currency_code = 'USDT' AND kind = 'deposit'
+            AND rub_valuation >= 0 AND rub_valuation <> 'NaN'::numeric
+        )
+    )
 );
 CREATE INDEX IF NOT EXISTS idx_capital_moves_owner ON capital_moves(owner_id, move_at);
 CREATE UNIQUE INDEX IF NOT EXISTS uq_capital_moves_idempotency
     ON capital_moves(idempotency_key) WHERE idempotency_key IS NOT NULL;
+CREATE TABLE IF NOT EXISTS capital_wallet_transfer_previews (
+    id UUID PRIMARY KEY,
+    actor_tg_user_id BIGINT NOT NULL CHECK (actor_tg_user_id > 0),
+    owner_id BIGINT NOT NULL REFERENCES capital_owners(id),
+    wallet_binding_version BIGINT NOT NULL CHECK (wallet_binding_version >= 0),
+    client_id BIGINT NOT NULL REFERENCES clients(id),
+    wallet_chat_id BIGINT NOT NULL,
+    wallet_name TEXT NOT NULL,
+    account_id BIGINT NOT NULL REFERENCES client_accounts(id),
+    account_precision SMALLINT NOT NULL CHECK (account_precision BETWEEN 0 AND 8),
+    currency_code TEXT NOT NULL,
+    kind TEXT NOT NULL CHECK (kind IN ('deposit', 'withdrawal')),
+    amount NUMERIC(38,8) NOT NULL CHECK (amount > 0 AND amount <> 'NaN'::numeric),
+    manual_rub_rate NUMERIC(38,8),
+    move_at DATE NOT NULL,
+    comment TEXT,
+    wallet_before NUMERIC(38,8) NOT NULL,
+    capital_before NUMERIC NOT NULL,
+    expires_at TIMESTAMPTZ NOT NULL,
+    movement_id BIGINT UNIQUE REFERENCES capital_moves(id),
+    capital_reserved_before NUMERIC NOT NULL DEFAULT 0 CHECK (capital_reserved_before >= 0),
+    CONSTRAINT ck_capital_wallet_transfer_previews_currency_rate CHECK (
+        (currency_code = 'RUB' AND manual_rub_rate IS NULL)
+        OR (currency_code = 'USDT' AND manual_rub_rate IS NOT NULL
+            AND manual_rub_rate > 0 AND manual_rub_rate <> 'NaN'::numeric)
+    )
+);
 CREATE TABLE IF NOT EXISTS capital_payouts (     -- фактические выплаты владельцам (правая табличка листа)
     id BIGSERIAL PRIMARY KEY,
     owner_id BIGINT NOT NULL REFERENCES capital_owners(id),
     period DATE NOT NULL,                        -- месяц выплаты (1-е число)
     accrued NUMERIC(38,8) NOT NULL,              -- начислено = вклад × ставка
     paid NUMERIC(38,8) NOT NULL DEFAULT 0,       -- фактически выплачено
-    UNIQUE (owner_id, period)
+    kind TEXT NOT NULL DEFAULT 'legacy',
+    principal_currency_code TEXT NOT NULL DEFAULT 'RUB',
+    payout_currency_code TEXT NOT NULL DEFAULT 'RUB',
+    CONSTRAINT uq_capital_payouts_owner_period_kind_currency
+        UNIQUE (owner_id, period, kind, principal_currency_code),
+    CONSTRAINT ck_capital_payouts_currency CHECK (
+        principal_currency_code IN ('RUB', 'USDT') AND payout_currency_code IN ('RUB', 'USDT')
+    ),
+    CONSTRAINT ck_capital_payouts_kind CHECK (
+        (kind = 'legacy' AND principal_currency_code = 'RUB' AND payout_currency_code = 'RUB')
+        OR (kind = 'fixed_interest' AND EXTRACT(DAY FROM period) = 1)
+    )
 );
+
+CREATE OR REPLACE VIEW capital_owner_balances AS
+SELECT owner_id, currency_code, SUM(amount) AS balance
+FROM capital_moves
+GROUP BY owner_id, currency_code;
+
+CREATE OR REPLACE VIEW capital_balances AS
+SELECT currency_code, SUM(balance) AS balance
+FROM capital_owner_balances
+GROUP BY currency_code;
 
 -- Валютная позиция фирмы (ядро модели, спека 4.2) --------------------------------
 -- Средневзвешенная себестоимость: покупка увеличивает qty и rub_cost, продажа
@@ -1401,3 +1511,186 @@ CREATE TABLE IF NOT EXISTS message_archive_exports (
     started_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     finished_at TIMESTAMPTZ
 );
+
+-- Прямой маршрут капитала ------------------------------------------------------
+CREATE TABLE IF NOT EXISTS capital_direct_facts (
+    source_ref TEXT PRIMARY KEY,
+    kind TEXT NOT NULL CHECK (kind IN ('deposit', 'withdrawal')),
+    currency_code TEXT NOT NULL CHECK (currency_code IN ('RUB', 'USDT')),
+    amount NUMERIC(38,8) NOT NULL CHECK (amount > 0 AND amount <> 'NaN'::numeric),
+    occurred_on DATE NOT NULL,
+    confirmed_by_tg_user_id BIGINT NOT NULL CHECK (confirmed_by_tg_user_id > 0),
+    confirmed_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    cash_settlement_id BIGINT UNIQUE REFERENCES cash_settlements(id),
+    cash_desk_move_id BIGINT UNIQUE REFERENCES cash_desk_moves(id),
+    payment_event_id BIGINT UNIQUE REFERENCES payment_watch_events(id),
+    manual_evidence TEXT CHECK (BTRIM(manual_evidence) <> ''),
+    review_reason TEXT CHECK (BTRIM(review_reason) <> ''),
+    review_actor_tg_user_id BIGINT CHECK (review_actor_tg_user_id > 0),
+    review_at TIMESTAMPTZ,
+    CHECK (NUM_NONNULLS(cash_settlement_id, cash_desk_move_id, payment_event_id, manual_evidence) = 1
+        OR (cash_settlement_id IS NULL AND cash_desk_move_id IS NULL
+            AND payment_event_id IS NOT NULL AND manual_evidence IS NOT NULL)),
+    CHECK (NUM_NONNULLS(review_reason, review_actor_tg_user_id, review_at) IN (0, 3))
+);
+
+CREATE TABLE IF NOT EXISTS capital_direct_operations (
+    id UUID PRIMARY KEY,
+    owner_id BIGINT NOT NULL REFERENCES capital_owners(id),
+    actor_tg_user_id BIGINT NOT NULL CHECK (actor_tg_user_id > 0),
+    kind TEXT NOT NULL CHECK (kind IN ('deposit', 'withdrawal')),
+    currency_code TEXT NOT NULL,
+    amount NUMERIC(38,8) NOT NULL CHECK (amount > 0 AND amount <> 'NaN'::numeric),
+    manual_rub_rate NUMERIC(38,8),
+    move_at DATE NOT NULL,
+    comment TEXT,
+    capital_before NUMERIC NOT NULL,
+    reserved_before NUMERIC NOT NULL CHECK (reserved_before >= 0),
+    expires_at TIMESTAMPTZ NOT NULL,
+    state TEXT NOT NULL DEFAULT 'preview' CHECK (state IN ('preview', 'reserved', 'review', 'posted', 'cancelled')),
+    fact_ref TEXT REFERENCES capital_direct_facts(source_ref),
+    movement_id BIGINT UNIQUE REFERENCES capital_moves(id),
+    CHECK ((state = 'posted') = (movement_id IS NOT NULL)),
+    CHECK (state <> 'posted' OR fact_ref IS NOT NULL),
+    CHECK (kind = 'withdrawal' OR (fact_ref IS NOT NULL AND state <> 'reserved')),
+    CONSTRAINT ck_capital_direct_operations_currency_rate CHECK (
+        (currency_code = 'RUB' AND manual_rub_rate IS NULL)
+        OR (currency_code = 'USDT' AND manual_rub_rate > 0 AND manual_rub_rate IS NOT NULL
+            AND manual_rub_rate <> 'NaN'::numeric)
+    )
+);
+CREATE INDEX IF NOT EXISTS idx_capital_direct_active_reservations ON capital_direct_operations(owner_id, currency_code)
+    WHERE kind = 'withdrawal' AND state IN ('reserved', 'review');
+
+CREATE TABLE IF NOT EXISTS capital_direct_fact_claims (
+    fact_ref TEXT PRIMARY KEY REFERENCES capital_direct_facts(source_ref),
+    operation_id UUID NOT NULL REFERENCES capital_direct_operations(id)
+);
+
+CREATE TABLE IF NOT EXISTS capital_direct_operation_events (
+    id BIGSERIAL PRIMARY KEY,
+    operation_id UUID NOT NULL REFERENCES capital_direct_operations(id),
+    state TEXT NOT NULL CHECK (state IN ('reserved', 'review', 'posted', 'cancelled')),
+    fact_ref TEXT REFERENCES capital_direct_facts(source_ref),
+    actor_tg_user_id BIGINT NOT NULL CHECK (actor_tg_user_id > 0),
+    reason TEXT CHECK (BTRIM(reason) <> ''),
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS idx_capital_direct_operation_events ON capital_direct_operation_events(operation_id, id);
+
+-- Предпросмотры выплат по капиталу ------------------------------------------
+CREATE TABLE IF NOT EXISTS capital_interest_policy (
+    id SMALLINT PRIMARY KEY CHECK (id = 1),
+    timezone TEXT NOT NULL CHECK (BTRIM(timezone) <> ''),
+    day_start TIME NOT NULL,
+    deposits_effective TEXT NOT NULL CHECK (deposits_effective IN ('same_day', 'next_day')),
+    withdrawals_effective TEXT NOT NULL CHECK (withdrawals_effective IN ('same_day', 'next_day')),
+    rounding TEXT NOT NULL CHECK (rounding IN ('total_half_up', 'total_down')),
+    approved_by_tg_user_id BIGINT NOT NULL CHECK (approved_by_tg_user_id > 0),
+    approved_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS capital_interest_terms (
+    id BIGSERIAL PRIMARY KEY,
+    owner_id BIGINT NOT NULL REFERENCES capital_owners(id),
+    principal_currency_code TEXT NOT NULL CHECK (principal_currency_code IN ('RUB', 'USDT')),
+    effective_from DATE NOT NULL,
+    monthly_rate NUMERIC(38,12) NOT NULL CHECK (monthly_rate >= 0 AND monthly_rate <> 'NaN'::numeric),
+    rate_unit TEXT NOT NULL CHECK (rate_unit IN ('monthly_fraction', 'monthly_percent')),
+    payout_currency_code TEXT NOT NULL CHECK (payout_currency_code IN ('RUB', 'USDT')),
+    approved_by_tg_user_id BIGINT NOT NULL CHECK (approved_by_tg_user_id > 0),
+    approved_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS idx_capital_interest_terms_history ON capital_interest_terms(owner_id, principal_currency_code, effective_from, id);
+
+CREATE TABLE IF NOT EXISTS capital_split_settings (
+    id SMALLINT PRIMARY KEY CHECK (id = 1),
+    odd_share_owner_id BIGINT NOT NULL REFERENCES capital_owners(id),
+    other_owner_id BIGINT NOT NULL REFERENCES capital_owners(id),
+    currency_code TEXT NOT NULL CHECK (currency_code IN ('RUB', 'USDT')),
+    precision SMALLINT NOT NULL CHECK (precision BETWEEN 0 AND 8),
+    approved_by_tg_user_id BIGINT NOT NULL CHECK (approved_by_tg_user_id > 0),
+    approved_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    CHECK (odd_share_owner_id <> other_owner_id),
+    CHECK (currency_code <> 'RUB' OR precision = 2)
+);
+
+CREATE TABLE IF NOT EXISTS capital_payout_previews (
+    id UUID PRIMARY KEY,
+    kind TEXT NOT NULL CHECK (kind IN ('fixed_interest', 'profit_share')),
+    owner_id BIGINT REFERENCES capital_owners(id),
+    period DATE NOT NULL CHECK (EXTRACT(DAY FROM period) = 1),
+    principal_currency_code TEXT CHECK (principal_currency_code IN ('RUB', 'USDT')),
+    payout_currency_code TEXT NOT NULL CHECK (payout_currency_code IN ('RUB', 'USDT')),
+    calculated_amount NUMERIC(38,8) NOT NULL CHECK (calculated_amount >= 0 AND calculated_amount <> 'NaN'::numeric),
+    approved_amount NUMERIC(38,8) NOT NULL CHECK (approved_amount >= 0 AND approved_amount <> 'NaN'::numeric),
+    manual_rub_rate NUMERIC(38,8) CHECK (manual_rub_rate > 0 AND manual_rub_rate <> 'NaN'::numeric),
+    snapshot JSONB NOT NULL CHECK (JSONB_TYPEOF(snapshot) = 'object'),
+    actor_tg_user_id BIGINT NOT NULL CHECK (actor_tg_user_id > 0),
+    expires_at TIMESTAMPTZ NOT NULL,
+    superseded_at TIMESTAMPTZ,
+    approved_at TIMESTAMPTZ,
+    CHECK (
+        (kind = 'fixed_interest' AND owner_id IS NOT NULL AND principal_currency_code IS NOT NULL
+         AND ((manual_rub_rate IS NOT NULL) = (principal_currency_code <> payout_currency_code)))
+        OR (kind = 'profit_share' AND owner_id IS NULL AND principal_currency_code IS NULL AND manual_rub_rate IS NULL)
+    )
+);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_capital_fixed_payout_preview_active
+    ON capital_payout_previews(owner_id, period, principal_currency_code)
+    WHERE kind = 'fixed_interest' AND superseded_at IS NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS uq_capital_split_payout_preview_active
+    ON capital_payout_previews(period) WHERE kind = 'profit_share' AND superseded_at IS NULL;
+
+-- Проведённые выплаты и корректировки капитала -----------------------------
+ALTER TABLE capital_payouts
+    ADD COLUMN preview_id UUID UNIQUE REFERENCES capital_payout_previews(id),
+    ADD COLUMN wallet_transaction_id BIGINT UNIQUE REFERENCES transactions(id),
+    ADD COLUMN posted_by_tg_user_id BIGINT CHECK (posted_by_tg_user_id > 0),
+    ADD COLUMN posted_at TIMESTAMPTZ,
+    ADD CONSTRAINT ck_capital_payouts_posting CHECK (
+        (preview_id IS NULL AND wallet_transaction_id IS NULL AND posted_by_tg_user_id IS NULL AND posted_at IS NULL)
+        OR (preview_id IS NOT NULL AND kind='fixed_interest' AND posted_by_tg_user_id IS NOT NULL AND posted_at IS NOT NULL
+            AND paid >= 0 AND paid <> 'NaN'::numeric AND ((wallet_transaction_id IS NOT NULL) = (paid > 0)))
+    );
+
+CREATE TABLE IF NOT EXISTS capital_profit_distributions (
+    period DATE PRIMARY KEY CHECK (EXTRACT(DAY FROM period) = 1),
+    currency_code TEXT NOT NULL CHECK (currency_code IN ('RUB', 'USDT')),
+    total NUMERIC(38,8) NOT NULL CHECK (total >= 0 AND total <> 'NaN'::numeric),
+    initial_preview_id UUID NOT NULL UNIQUE REFERENCES capital_payout_previews(id)
+);
+
+CREATE TABLE IF NOT EXISTS capital_profit_shares (
+    period DATE NOT NULL REFERENCES capital_profit_distributions(period),
+    slot TEXT NOT NULL CHECK (slot IN ('odd', 'other')),
+    owner_id BIGINT NOT NULL REFERENCES capital_owners(id),
+    amount NUMERIC(38,8) NOT NULL CHECK (amount >= 0 AND amount <> 'NaN'::numeric),
+    preview_id UUID NOT NULL REFERENCES capital_payout_previews(id),
+    wallet_transaction_id BIGINT UNIQUE REFERENCES transactions(id),
+    posted_by_tg_user_id BIGINT CHECK (posted_by_tg_user_id > 0),
+    posted_at TIMESTAMPTZ,
+    PRIMARY KEY (period, slot),
+    CHECK ((posted_by_tg_user_id IS NULL) = (posted_at IS NULL)),
+    CHECK ((wallet_transaction_id IS NOT NULL) = (posted_at IS NOT NULL AND amount > 0))
+);
+CREATE INDEX IF NOT EXISTS idx_capital_profit_shares_owner ON capital_profit_shares(owner_id, period);
+
+CREATE TABLE IF NOT EXISTS capital_payout_corrections (
+    id UUID PRIMARY KEY,
+    original_transaction_id BIGINT NOT NULL REFERENCES transactions(id),
+    actor_tg_user_id BIGINT NOT NULL CHECK (actor_tg_user_id > 0),
+    client_id BIGINT NOT NULL REFERENCES clients(id),
+    account_id BIGINT NOT NULL REFERENCES client_accounts(id),
+    chat_id BIGINT NOT NULL,
+    currency_code TEXT NOT NULL CHECK (currency_code IN ('RUB', 'USDT')),
+    precision SMALLINT NOT NULL CHECK (precision BETWEEN 0 AND 8),
+    amount_delta NUMERIC(38,8) NOT NULL CHECK (amount_delta <> 0 AND amount_delta <> 'NaN'::numeric),
+    balance_before NUMERIC(38,8) NOT NULL,
+    reason TEXT NOT NULL CHECK (BTRIM(reason) <> ''),
+    expires_at TIMESTAMPTZ NOT NULL,
+    wallet_transaction_id BIGINT UNIQUE REFERENCES transactions(id),
+    posted_at TIMESTAMPTZ,
+    CHECK ((wallet_transaction_id IS NULL) = (posted_at IS NULL))
+);
+CREATE INDEX IF NOT EXISTS idx_capital_payout_corrections_original ON capital_payout_corrections(original_transaction_id);

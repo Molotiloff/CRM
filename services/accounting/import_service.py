@@ -248,6 +248,7 @@ class AccountingImportService:
                     else None
                 ),
                 idempotency_key=key,
+                source_ref=self._capital_source_ref(payload),
             )
             return "capital_moves", target_id
         if record.kind is ImportEntityKind.EXPENSE:
@@ -443,6 +444,9 @@ class AccountingImportService:
             return
         if record.kind is ImportEntityKind.CAPITAL:
             self._text(payload, "owner")
+            if self._currency(payload, default="RUB") != "RUB":
+                raise DomainValidationError("Capital import only supports RUB")
+            self._capital_source_ref(payload)
             self._decimal(payload, "amount")
             self._date(payload, "date")
             if payload.get("monthlyRate") is not None:
@@ -599,6 +603,15 @@ class AccountingImportService:
                     payload, "rubCost"
                 )
         return totals
+
+    @staticmethod
+    def _capital_source_ref(payload: Mapping[str, object]) -> str | None:
+        value = payload.get("sourceRef")
+        if value is None:
+            return None
+        if not isinstance(value, str) or not value.strip():
+            raise DomainValidationError("Invalid capital import sourceRef")
+        return value.strip()
 
     @staticmethod
     def _currency(payload, *, default: str = "") -> str:

@@ -47,6 +47,8 @@ from db_asyncpg.repositories import (
     SettingsRepo,
     TransactionsRepo,
 )
+from db_asyncpg.repositories.capital import CapitalStatementsRepo
+from db_asyncpg.repositories.capital_interest_expenses import CapitalInterestExpensesRepo
 from db_asyncpg.repositories.cash_chat_registry import CashChatRegistryRepo
 from db_asyncpg.repositories.client_transfers import ClientTransferRepository
 from db_asyncpg.repositories.deal_workflow import DealWorkflowRepository
@@ -75,6 +77,17 @@ from services.accounting.cash_settlement_service import CashSettlementService
 from services.accounting.fulfillment_service import FulfillmentQueueService
 from services.act_counter import ActCounterService
 from services.best_change import BestChangeService
+from services.capital.bindings import CapitalStatementBindings, CapitalWalletBindings
+from services.capital.direct_facts import CapitalDirectFacts
+from services.capital.direct_transfers import CapitalDirectTransfers
+from services.capital.fixed_interest import CapitalFixedInterest
+from services.capital.interest_expenses import InterestExpenses
+from services.capital.owners import CapitalOwners
+from services.capital.payout_corrections import CapitalPayoutCorrections
+from services.capital.payout_posting import CapitalPayoutPosting
+from services.capital.profit_split import CapitalProfitSplit
+from services.capital.statements import CapitalStatements
+from services.capital.transfers import CapitalWalletTransfers
 from services.cash_requests.calculator import CashRequestCalculator
 from services.cash_requests.card_parser import CashCardParser
 from services.cash_requests.card_presenter import CashCardPresenter
@@ -234,6 +247,22 @@ class AccountingServices:
 
 
 @dataclass(frozen=True, slots=True)
+class CapitalServices:
+    owners: CapitalOwners
+    wallets: CapitalWalletBindings
+    statement_access: CapitalStatementBindings
+    statements: CapitalStatements
+    interest_expenses: InterestExpenses
+    transfers: CapitalWalletTransfers
+    direct_facts: CapitalDirectFacts
+    direct_transfers: CapitalDirectTransfers
+    fixed_interest: CapitalFixedInterest
+    profit_split: CapitalProfitSplit
+    payout_posting: CapitalPayoutPosting
+    payout_corrections: CapitalPayoutCorrections
+
+
+@dataclass(frozen=True, slots=True)
 class ApplicationContainer:
     config: Config
     pool: asyncpg.Pool
@@ -244,6 +273,7 @@ class ApplicationContainer:
     cash: CashServices
     exchange: ExchangeServices
     accounting: AccountingServices
+    capital: CapitalServices
     sheets_gateway: AsyncSheetsTradeGateway
     rate_provider: GutilsFirmRateProvider
     messenger: MessengerPort
@@ -449,6 +479,7 @@ class ApplicationContainer:
             ),
         )
         client_transfers = ClientTransferService(ClientTransferRepository(pool), event_bus)
+        fixed_interest = CapitalFixedInterest(unit_of_work_factory)
         return cls(
             config=config,
             pool=pool,
@@ -478,6 +509,20 @@ class ApplicationContainer:
             ),
             exchange=exchange,
             accounting=accounting,
+            capital=CapitalServices(
+                owners=CapitalOwners(unit_of_work_factory),
+                wallets=CapitalWalletBindings(unit_of_work_factory),
+                statement_access=CapitalStatementBindings(unit_of_work_factory),
+                statements=CapitalStatements(CapitalStatementsRepo(pool)),
+                interest_expenses=InterestExpenses(CapitalInterestExpensesRepo(pool)),
+                transfers=CapitalWalletTransfers(unit_of_work_factory),
+                direct_facts=CapitalDirectFacts(unit_of_work_factory),
+                direct_transfers=CapitalDirectTransfers(unit_of_work_factory),
+                fixed_interest=fixed_interest,
+                profit_split=CapitalProfitSplit(unit_of_work_factory),
+                payout_posting=CapitalPayoutPosting(unit_of_work_factory, fixed_interest),
+                payout_corrections=CapitalPayoutCorrections(unit_of_work_factory),
+            ),
             sheets_gateway=sheets_gateway,
             rate_provider=dashboard_provider,
             messenger=transport_messenger,

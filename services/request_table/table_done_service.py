@@ -2,12 +2,15 @@ from __future__ import annotations
 
 import asyncio
 from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta, timezone
+from datetime import datetime
 from decimal import Decimal, InvalidOperation
 from typing import TYPE_CHECKING
+from zoneinfo import ZoneInfo
 
 from gutils.requests_sheet import MAIN_RATE_CELL_MAP, SheetsWriteError
 from services.request_table.sheets_trade_gateway import AsyncSheetsTradeGateway
+
+_TABLE_TIMEZONE = ZoneInfo("Asia/Yekaterinburg")
 
 if TYPE_CHECKING:
     from db_asyncpg.ports.exchange import ExchangeRequestRepositoryPort
@@ -16,7 +19,7 @@ if TYPE_CHECKING:
 
 @dataclass(slots=True, frozen=True)
 class TableDonePayload:
-    req_id: int | None
+    req_id: int
     in_cur: str
     out_cur: str
     in_amt: Decimal
@@ -61,37 +64,12 @@ class RequestTableDoneService:
             value = value.replace(ch, "")
         return Decimal(value)
 
-    @classmethod
-    def parse_callback_payload(cls, data: str) -> TableDonePayload | None:
+    @staticmethod
+    def parse_table_req_id(data: str) -> str | None:
         parts = (data or "").split(":")
-        try:
-            if len(parts) >= 8 and parts[0] == "req" and parts[1] == "table_done":
-                return TableDonePayload(
-                    req_id=int(parts[2]),
-                    in_cur=parts[3].strip().upper(),
-                    out_cur=parts[4].strip().upper(),
-                    in_amt=cls._to_decimal(parts[5]),
-                    out_amt=cls._to_decimal(parts[6]),
-                    rate=cls._to_decimal(parts[7]),
-                )
-            if len(parts) >= 7 and parts[0] == "req" and parts[1] == "table_done":
-                return TableDonePayload(
-                    req_id=None,
-                    in_cur=parts[2].strip().upper(),
-                    out_cur=parts[3].strip().upper(),
-                    in_amt=cls._to_decimal(parts[4]),
-                    out_amt=cls._to_decimal(parts[5]),
-                    rate=cls._to_decimal(parts[6]),
-                )
-        except (InvalidOperation, ValueError, IndexError):
-            return None
-        return None
-
-    @classmethod
-    def parse_table_req_id(cls, data: str) -> str | None:
-        parts = (data or "").split(":")
-        if len(parts) == 3 and parts[0] == "req" and parts[1] == "table_done" and parts[2].strip():
-            return parts[2].strip()
+        if parts[:2] == ["req", "table_done"] and (len(parts) == 3 or len(parts) >= 8):
+            request_id = parts[2].strip()
+            return request_id if request_id.isdecimal() else None
         return None
 
     @classmethod
@@ -115,33 +93,12 @@ class RequestTableDoneService:
             return "RUB"
         return cls._TABLE_CURRENCY_NAMES.get(cur, cur)
 
-    @staticmethod
-    def _message_time(message_dt: datetime | None) -> datetime | None:
-        if not isinstance(message_dt, datetime):
-            return None
-        if message_dt.tzinfo is None:
-            message_dt = message_dt.replace(tzinfo=UTC)
-        return message_dt.astimezone(timezone(timedelta(hours=5)))
-
-    async def write_by_payload(
-        self,
-        *,
-        payload: TableDonePayload,
-        message_dt: datetime | None,
-    ) -> TableDoneResult:
-        async with self._write_lock:
-            return await self._write_by_payload(
-                payload=payload,
-                message_dt=message_dt,
-            )
-
     async def write_exchange_request_once(
         self,
         *,
         table_req_id: str,
         repo: ExchangeRequestRepositoryPort,
         deal_service: DealService | None,
-        message_dt: datetime | None,
         actor_user_id: int | None = None,
     ) -> TableDoneResult | None:
         async with self._write_lock:
@@ -162,7 +119,12 @@ class RequestTableDoneService:
                 payload = self.payload_from_db_row(row)
                 if payload is None:
                     raise SheetsWriteError("Параметры заявки для таблицы повреждены")
-                result = await self._write_by_payload(payload=payload, message_dt=message_dt)
+                created_at = row.get("created_at")
+                if not isinstance(created_at, datetime) or created_at.utcoffset() is None:
+                    raise SheetsWriteError("Не найдено время создания заявки")
+                result = await self._write_by_payload(
+                    payload=payload, created_at=created_at.astimezone(_TABLE_TIMEZONE)
+                )
                 marked = await repo.mark_exchange_request_table_done(
                     table_req_id=table_req_id, is_table_done=True
                 )
@@ -184,9 +146,8 @@ class RequestTableDoneService:
         self,
         *,
         payload: TableDonePayload,
-        message_dt: datetime | None,
+        created_at: datetime,
     ) -> TableDoneResult:
-        created_at = self._message_time(message_dt)
         req_id = payload.req_id
         in_cur = payload.in_cur
         out_cur = payload.out_cur

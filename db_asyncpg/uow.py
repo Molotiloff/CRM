@@ -6,7 +6,15 @@ import asyncpg
 
 from db_asyncpg.repositories.accounting_imports import AccountingImportsRepo
 from db_asyncpg.repositories.best_change import BestChangeRepo
+from db_asyncpg.repositories.capital import CapitalOwnersRepo
+from db_asyncpg.repositories.capital_direct_facts import CapitalDirectFactsRepo
+from db_asyncpg.repositories.capital_direct_operations import CapitalDirectOperationsRepo
+from db_asyncpg.repositories.capital_payout_corrections import CapitalPayoutCorrectionsRepo
+from db_asyncpg.repositories.capital_payout_postings import CapitalPayoutPostingsRepo
+from db_asyncpg.repositories.capital_payout_previews import CapitalPayoutPreviewsRepo
+from db_asyncpg.repositories.capital_transfers import CapitalTransfersRepo
 from db_asyncpg.repositories.cash_settlements import CashSettlementRepo
+from db_asyncpg.repositories.clients import ClientsRepo
 from db_asyncpg.repositories.deals import DealRepository
 from db_asyncpg.repositories.exchange_requests import ExchangeRequestsRepo
 from db_asyncpg.repositories.firm_positions import FirmPositionsRepo
@@ -17,6 +25,7 @@ from db_asyncpg.repositories.payment_watch import PaymentWatchRepo
 from db_asyncpg.repositories.profit_accruals import ProfitAccrualsRepo
 from db_asyncpg.repositories.request_schedule import RequestScheduleRepo
 from db_asyncpg.repositories.settlements import DealSettlementRepo
+from db_asyncpg.repositories.tg_outbox import TgOutboxRepository
 from db_asyncpg.repositories.transactions import TransactionsRepo
 from db_asyncpg.repositories.wallet_facts import WalletFactsRepo
 
@@ -29,6 +38,15 @@ class AsyncpgUnitOfWork:
         self._connection: asyncpg.Connection | None = None
         self._transaction: asyncpg.Transaction | None = None
         self._finished = False
+        self.clients: ClientsRepo
+        self.capital_owners: CapitalOwnersRepo
+        self.capital_transfers: CapitalTransfersRepo
+        self.capital_direct_facts: CapitalDirectFactsRepo
+        self.capital_direct_operations: CapitalDirectOperationsRepo
+        self.capital_payout_previews: CapitalPayoutPreviewsRepo
+        self.capital_payout_postings: CapitalPayoutPostingsRepo
+        self.capital_payout_corrections: CapitalPayoutCorrectionsRepo
+        self.tg_outbox: TgOutboxRepository
         self.transactions: TransactionsRepo
         self.exchange_requests: ExchangeRequestsRepo
         self.request_schedule: RequestScheduleRepo
@@ -49,6 +67,15 @@ class AsyncpgUnitOfWork:
         self._connection = await self._pool.acquire()
         self._transaction = self._connection.transaction()
         await self._transaction.start()
+        self.clients = ClientsRepo(self._pool, connection=self._connection)
+        self.capital_owners = CapitalOwnersRepo(self._pool, connection=self._connection)
+        self.capital_transfers = CapitalTransfersRepo(self._pool, connection=self._connection)
+        self.capital_direct_facts = CapitalDirectFactsRepo(self._pool, connection=self._connection)
+        self.capital_direct_operations = CapitalDirectOperationsRepo(self._pool, connection=self._connection)
+        self.capital_payout_previews = CapitalPayoutPreviewsRepo(self._pool, connection=self._connection)
+        self.capital_payout_postings = CapitalPayoutPostingsRepo(self._pool, connection=self._connection)
+        self.capital_payout_corrections = CapitalPayoutCorrectionsRepo(self._pool, connection=self._connection)
+        self.tg_outbox = TgOutboxRepository(self._pool, connection=self._connection)
         self.transactions = TransactionsRepo(
             self._pool,
             connection=self._connection,

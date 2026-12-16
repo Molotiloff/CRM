@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from contextlib import AbstractAsyncContextManager
+from datetime import datetime
 from typing import Any, Protocol
 
 
@@ -32,6 +33,7 @@ class ExchangeRequestRepositoryPort(Protocol):
         table_rate: Any | None = None,
         is_table_done: bool | None = None,
         status: str | None = None,
+        created_at: datetime | None = None,
     ) -> None: ...
 
     async def get_exchange_request_link(

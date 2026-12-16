@@ -3,6 +3,7 @@ from __future__ import annotations
 import logging
 import random
 from dataclasses import dataclass
+from datetime import datetime
 from decimal import Decimal
 
 from domain import TelegramMessageRef
@@ -44,6 +45,7 @@ class CreateExchangeParams:
     referrer_client_id: int | None = None
     referrer_percent: Decimal = Decimal("0")
     referrer_spread_rub: Decimal = Decimal("0")
+    created_at: datetime | None = None
 
 
 @dataclass(slots=True, frozen=True)
@@ -166,6 +168,7 @@ class CreateExchangeRequest(_ExchangeUseCaseBase):
                         pay_is_withdraw=params.pay_is_withdraw,
                         receive_idempotency_key=idem_recv,
                         pay_idempotency_key=idem_pay,
+                        created_at=params.created_at,
                         tracked_currency_codes=tracked_exchange_currencies(
                             chat_id, self.request_chat_id
                         ),
