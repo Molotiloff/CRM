@@ -19,10 +19,8 @@ from db_asyncpg.ports.workflows import ManagedClientWalletTransactionRepositoryP
 from db_asyncpg.repositories.client_closure import ClientClosureError, ClientClosureRepo
 from domain import DomainStateError, DomainValidationError
 from services.accounting.cash_settlement_models import CashSettlementCommand
-from services.accounting.cash_settlement_service import (
-    CashSettlementError,
-    CashSettlementService,
-)
+from services.accounting.cash_settlement_service import CashSettlementService
+from services.accounting.cash_vault import CASH_VAULT_CHAT_ERROR, CASH_VAULT_CITY
 from services.crm.client_transfer_service import (
     ClientTransferAdjustmentCommand,
     ClientTransferAdjustmentResult,
@@ -52,6 +50,7 @@ from telegram_adapters.statements import handle_stmt_callback
 
 _RE_PUBLIC_WALLET_CMD = r"(?iu)^/кош(?:@\w+)?(?:\s|$)"
 _RE_CASH_REQUEST_ID = re.compile(r"(?iu)^Б-\d+$")
+_RE_VAULT_COMMAND = re.compile(r"(?iu)^/хр(?:@\w+)?(?=\s|$)")
 _TRANSFER_CURRENCIES = frozenset({"RUB", "USDT", "USD", "USDW", "EUR", "EUR500", "THB"})
 _TRANSFER_RECEIPT_CAPTION = re.compile(r"^Перевод #(\d+)$")
 _UNSET_MARKUP = object()
@@ -558,6 +557,7 @@ class WalletsHandler:
 
         if (
             message.chat.id not in self.silent_chat_ids
+            and not _RE_VAULT_COMMAND.match(text.strip())
             and not await require_manager_or_admin_message(
                 self.repo,
                 message,
@@ -572,6 +572,24 @@ class WalletsHandler:
 
     async def _execute_currency_change(self, message: Message) -> None:
         raw_text = message.text or message.caption or ""
+        vault_command = _RE_VAULT_COMMAND.match(raw_text.strip())
+        if vault_command is not None:
+            if (
+                message.chat.type not in {"group", "supergroup"}
+                or message.chat.id != self.city_cash_chats.get(CASH_VAULT_CITY)
+            ):
+                await self._answer(message, CASH_VAULT_CHAT_ERROR)
+                return
+            user = message.from_user
+            if user is None or user.is_bot or message.sender_chat is not None:
+                await self._answer(message, "Отправьте команду от своего аккаунта менеджера или админа.")
+                return
+            if not await require_manager_or_admin_message(
+                self.repo, message, admin_chat_ids=(), admin_user_ids=self.admin_user_ids,
+            ):
+                return
+            raw_text = "/руб" + raw_text.strip()[vault_command.end():]
+
         if message.chat.id in self.silent_chat_ids:
             if message.from_user and getattr(message.from_user, "is_bot", False):
                 return
@@ -631,7 +649,17 @@ class WalletsHandler:
         except ValueError as exc:
             await self._answer(message, str(exc))
             return
+        if vault_command is not None and (
+            parsed is None
+            or not parsed.is_city_cash
+            or not _RE_CASH_REQUEST_ID.fullmatch(parsed.client_name_for_transfer.strip())
+        ):
+            await self._answer(message, "Использование: /хр <сумма> <номер заявки>. Например: /хр -1000 Б-123456.")
+            return
         if parsed is None:
+            return
+        if vault_command is not None and self.cash_settlement_service is None:
+            await self._answer(message, "Проведение заявки через хранилище временно недоступно.")
             return
         request_id = parsed.client_name_for_transfer.strip()
         if (
@@ -681,9 +709,10 @@ class WalletsHandler:
                             ],
                             "comment": parsed.extra_comment,
                         },
+                        use_vault=vault_command is not None,
                     )
                 )
-            except (CashSettlementError, DomainStateError, DomainValidationError) as exc:
+            except (DomainStateError, DomainValidationError) as exc:
                 await self._answer(message, str(exc))
                 return
             suffix = " (повтор)" if settled.repeated else ""
@@ -750,7 +779,7 @@ class WalletsHandler:
                 "Запомнил. "
                 f"{format_amount_core(signed_qty, settled.cash_precision)} "
                 f"{settled.currency.lower()}\n"
-                "Баланс: "
+                f"{'Баланс хранилища после заявки' if settled.vault_transfer_id is not None else 'Баланс'}: "
                 f"{format_amount_core(settled.cash_balance, settled.cash_precision)} "
                 f"{settled.currency.lower()}",
             )
@@ -873,6 +902,7 @@ class WalletsHandler:
         self.router.message.register(self._cmd_rmcur, Command("удали"))
         self.router.message.register(self._cmd_client_transfer, Command("перевод"))
         self.router.message.register(self._cmd_cancel_transfer, Command("отмена"))
+        self.router.message.register(self._on_currency_change, Command("хр", ignore_case=True))
 
         self.router.message.register(
             self._on_currency_change,

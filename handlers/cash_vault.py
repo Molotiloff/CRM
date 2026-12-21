@@ -10,7 +10,12 @@ from aiogram.types import Message
 
 from db_asyncpg.ports.administration import ManagerRepositoryPort
 from domain import DomainStateError, DomainValidationError
-from services.accounting.cash_vault import CashVaultCommand, CashVaultDirection, CashVaultService
+from services.accounting.cash_vault import (
+    CASH_VAULT_CHAT_ERROR,
+    CashVaultCommand,
+    CashVaultDirection,
+    CashVaultService,
+)
 from services.number_formatting import format_amount_core
 from telegram_adapters.auth import require_manager_or_admin_message
 
@@ -33,7 +38,7 @@ class CashVaultHandler:
 
     async def _transfer(self, message: Message, command: CommandObject) -> None:
         if message.chat.type not in {"group", "supergroup"} or not self._service.supports(message.chat.id):
-            await message.answer("Хранилище доступно только в чате кассы Екатеринбурга.")
+            await message.answer(CASH_VAULT_CHAT_ERROR)
             return
         user = message.from_user
         if user is None or user.is_bot or message.sender_chat is not None:

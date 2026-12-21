@@ -89,13 +89,17 @@ CREATE TABLE IF NOT EXISTS cash_vault_transfers (
     chat_id BIGINT NOT NULL,
     message_id BIGINT NOT NULL CHECK (message_id > 0),
     actor_tg_user_id BIGINT NOT NULL CHECK (actor_tg_user_id > 0),
-    direction TEXT NOT NULL CHECK (direction IN ('to_vault', 'to_cash')),
+    direction TEXT NOT NULL,
     amount NUMERIC(38, 2) NOT NULL CHECK (amount > 0),
     vault_balance_after NUMERIC(38, 2) NOT NULL CHECK (vault_balance_after >= 0),
-    cash_transaction_id BIGINT NOT NULL UNIQUE REFERENCES transactions(id),
+    cash_transaction_id BIGINT UNIQUE REFERENCES transactions(id),
     photo_file_id TEXT,
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-    UNIQUE (chat_id, message_id)
+    UNIQUE (chat_id, message_id),
+    CONSTRAINT ck_cash_vault_transfer_direction CHECK (
+        (direction IN ('to_vault', 'to_cash') AND cash_transaction_id IS NOT NULL)
+        OR (direction IN ('settlement_deposit', 'settlement_withdrawal') AND cash_transaction_id IS NULL)
+    )
 );
 CREATE INDEX IF NOT EXISTS ix_cash_vault_transfers_registry_id
     ON cash_vault_transfers(cash_registry_id, id DESC);
@@ -1161,13 +1165,18 @@ CREATE TABLE IF NOT EXISTS cash_settlements (
     actual_qty NUMERIC(38,8) NOT NULL CHECK (actual_qty > 0),
     command_chat_id BIGINT NOT NULL,
     command_message_id BIGINT NOT NULL,
-    cash_transaction_id BIGINT NOT NULL UNIQUE REFERENCES transactions(id),
+    cash_transaction_id BIGINT UNIQUE REFERENCES transactions(id),
+    vault_transfer_id BIGINT UNIQUE REFERENCES cash_vault_transfers(id),
     client_transaction_id BIGINT UNIQUE REFERENCES transactions(id),
     position_move_id BIGINT UNIQUE REFERENCES firm_position_moves(id),
     evidence JSONB NOT NULL DEFAULT '{}'::jsonb,
     settled_by_tg_user_id BIGINT,
     settled_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-    UNIQUE (command_chat_id, command_message_id)
+    UNIQUE (command_chat_id, command_message_id),
+    CONSTRAINT ck_cash_settlement_source CHECK (
+        num_nonnulls(cash_transaction_id, vault_transfer_id) = 1
+        AND (vault_transfer_id IS NULL OR currency_code = 'RUB')
+    )
 );
 
 CREATE TABLE IF NOT EXISTS profit_usdt_accruals (

@@ -15,6 +15,7 @@ if TYPE_CHECKING:
         PaymentWatchRepositoryPort,
         SettlementRepositoryPort,
     )
+    from services.accounting.cash_vault import CashVaultRepositoryPort
     from services.accounting.ports import (
         AccountingImportRepositoryPort,
         CashSettlementRepositoryPort,
@@ -77,6 +78,8 @@ class UnitOfWorkPort(Protocol):
     def payment_watches(self) -> PaymentWatchRepositoryPort: ...
     @property
     def cash_settlements(self) -> CashSettlementRepositoryPort: ...
+    @property
+    def cash_vault(self) -> CashVaultRepositoryPort: ...
     @property
     def partner_allocations(self) -> PartnerAllocationRepositoryPort: ...
     @property

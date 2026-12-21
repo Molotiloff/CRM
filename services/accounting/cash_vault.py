@@ -5,7 +5,22 @@ from decimal import Decimal
 from enum import StrEnum
 from typing import Protocol
 
+from db_asyncpg.utils import quantize_amount
 from domain import DomainStateError, DomainValidationError
+
+CASH_VAULT_CITY = "екб"
+CASH_VAULT_CHAT_ERROR = "Хранилище доступно только в чате кассы Екатеринбурга."
+
+
+def validate_vault_amount(amount: Decimal) -> None:
+    if (
+        not amount.is_finite()
+        or not Decimal(0) < amount < Decimal("1e20")
+        or amount != quantize_amount(amount, 2)
+    ):
+        raise DomainValidationError(
+            "Укажите положительную сумму в рублях, не более двух знаков после запятой."
+        )
 
 
 class CashVaultDirection(StrEnum):
@@ -35,6 +50,10 @@ class CashVaultRepositoryPort(Protocol):
 
     async def transfer(self, command: CashVaultCommand) -> CashVaultTransfer: ...
 
+    async def post_settlement(
+        self, *, chat_id: int, message_id: int, actor_tg_user_id: int, signed_qty: Decimal,
+    ) -> int: ...
+
 
 class CashVaultService:
     def __init__(
@@ -53,12 +72,6 @@ class CashVaultService:
 
     async def transfer(self, command: CashVaultCommand) -> CashVaultTransfer:
         if not self.supports(command.chat_id):
-            raise DomainStateError("Хранилище доступно только в чате кассы Екатеринбурга.")
-        amount = command.amount
-        if (
-            not amount.is_finite()
-            or not Decimal(0) < amount < Decimal("1e20")
-            or amount != amount.quantize(Decimal("0.01"))
-        ):
-            raise DomainValidationError("Укажите положительную сумму в рублях, не более двух знаков после запятой.")
+            raise DomainStateError(CASH_VAULT_CHAT_ERROR)
+        validate_vault_amount(command.amount)
         return await self._repository.transfer(command)

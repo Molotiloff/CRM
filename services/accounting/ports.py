@@ -204,7 +204,8 @@ class CashSettlementRepositoryPort(Protocol):
         context: CashSettlementContext,
         command: CashSettlementCommand,
         actual_qty: Decimal,
-        cash_transaction_id: int,
+        cash_transaction_id: int | None,
+        vault_transfer_id: int | None,
         client_transaction_id: int | None,
         position_move_id: int | None,
     ) -> CashSettlementResult: ...

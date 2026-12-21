@@ -11,9 +11,12 @@ from aiogram.types import Chat, Message, PhotoSize, Update, User
 
 from handlers.cash_vault import CashVaultHandler
 from handlers.nonzero import NonZeroHandler
+from handlers.wallets import WalletsHandler
+from services.accounting.cash_settlement_models import CashSettlementResult
 from services.accounting.cash_vault import CashVaultDirection, CashVaultService, CashVaultTransfer
 from services.admin_client import NonZeroWalletQueryService
 from services.wallets.command_parser import WalletCommandParser
+from telegram_adapters import ChatLockRegistry, CityCashMediaStore
 
 EKB_CHAT = -10007801
 
@@ -104,6 +107,66 @@ async def test_only_plain_give_in_ekb_has_a_second_message(chat_id, text, balanc
         vault_repo.balance.assert_not_awaited()
 
 
-@pytest.mark.parametrize("text", ["/инкас 100", "/касса 100", "/ИНКАС@skyex_bot 100"])
+@pytest.mark.parametrize("text", ["/инкас 100", "/касса 100", "/ИНКАС@skyex_bot 100", "/хр 50 Б-123456"])
 def test_vault_commands_never_enter_currency_adjustment(text) -> None:
     assert WalletCommandParser().parse_currency_change(text, chat_id=EKB_CHAT) is None
+
+
+@pytest.mark.parametrize(
+    ("text", "chat_id", "manager", "anonymous", "error"),
+    [
+        ("/хр -50,25 Б-123456", EKB_CHAT, True, False, None),
+        ("/ХР", EKB_CHAT, True, False, "Использование"),
+        ("/хр 50", EKB_CHAT, True, False, "Использование"),
+        ("/хр 50 Клиент", EKB_CHAT, True, False, "Использование"),
+        ("/хр 50 Б-123456", -10007802, True, False, "только в чате кассы Екатеринбурга"),
+        ("/хр 50 Б-123456", EKB_CHAT, False, False, "только для менеджеров"),
+        ("/хр 50 Б-123456", EKB_CHAT, True, True, "от своего аккаунта"),
+    ],
+)
+async def test_vault_request_routes_only_authorized_ekb_cash_commands(
+    text, chat_id, manager, anonymous, error, monkeypatch,
+) -> None:
+    cities = {"екб": EKB_CHAT, "тюм": -10007802}
+    interaction = SimpleNamespace(
+        wallet_service=WalletCommandParser(city_cash_chats=cities),
+        build_currency_change_response=AsyncMock(),
+    )
+    settlement = SimpleNamespace(settle=AsyncMock(return_value=CashSettlementResult(
+        settlement_id=1, deal_id=2, client_id=3, client_chat_id=-10007901, client_name="Клиент",
+        request_id="Б-123456", request_kind="wd", actual_qty=Decimal("50.25"), currency="RUB",
+        cash_transaction_id=None, cash_balance=Decimal("149.75"), cash_precision=2,
+        client_transaction_id=None, position_move_id=None, repeated=False, vault_transfer_id=4,
+    )))
+    handler = WalletsHandler(
+        repo=SimpleNamespace(is_manager=AsyncMock(return_value=manager)),
+        interaction_service=interaction,
+        city_cash_media_store=CityCashMediaStore(),
+        chat_locks=ChatLockRegistry(),
+        city_cash_chats=cities,
+        cash_settlement_service=settlement,
+    )
+    dispatcher = Dispatcher()
+    dispatcher.include_router(handler.router)
+    answer = AsyncMock()
+    monkeypatch.setattr(Message, "answer", answer)
+    chat = Chat(id=chat_id, type="supergroup", title="Касса")
+    message = Message(
+        message_id=10, date=datetime.now(UTC), chat=chat, text=text,
+        from_user=User(id=44, is_bot=False, first_name="Manager"),
+        sender_chat=chat if anonymous else None,
+    )
+    async with Bot("12345:test").context() as bot:
+        await dispatcher.feed_update(bot, Update(update_id=1, message=message))
+
+    interaction.build_currency_change_response.assert_not_awaited()
+    if error is not None:
+        settlement.settle.assert_not_awaited()
+        answer.assert_awaited_once()
+        assert error in answer.call_args.args[0]
+    else:
+        settlement.settle.assert_awaited_once()
+        request = settlement.settle.call_args.args[0]
+        assert request.use_vault
+        assert (request.signed_qty, request.currency, request.request_id) == (Decimal("-50.25"), "RUB", "Б-123456")
+        assert "Баланс хранилища после заявки: 149.75 rub" in answer.call_args.args[0]

@@ -74,6 +74,7 @@ from services.accounting import (
     WalletFactService,
 )
 from services.accounting.cash_settlement_service import CashSettlementService
+from services.accounting.cash_vault import CASH_VAULT_CITY
 from services.accounting.fulfillment_service import FulfillmentQueueService
 from services.act_counter import ActCounterService
 from services.best_change import BestChangeService
@@ -346,6 +347,7 @@ class ApplicationContainer:
         firm_positions = FirmPositionAccountingService(unit_of_work_factory)
         cash_settlements = CashSettlementService(
             unit_of_work_factory,
+            vault_chat_id=config.city_cash_chat_map.get(CASH_VAULT_CITY),
         )
         cash_status_workflow = CashDealStatusWorkflow(
             router_service=request_router,

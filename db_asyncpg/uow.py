@@ -14,6 +14,7 @@ from db_asyncpg.repositories.capital_payout_postings import CapitalPayoutPosting
 from db_asyncpg.repositories.capital_payout_previews import CapitalPayoutPreviewsRepo
 from db_asyncpg.repositories.capital_transfers import CapitalTransfersRepo
 from db_asyncpg.repositories.cash_settlements import CashSettlementRepo
+from db_asyncpg.repositories.cash_vault import CashVaultRepo
 from db_asyncpg.repositories.clients import ClientsRepo
 from db_asyncpg.repositories.deals import DealRepository
 from db_asyncpg.repositories.exchange_requests import ExchangeRequestsRepo
@@ -57,6 +58,7 @@ class AsyncpgUnitOfWork:
         self.fulfillment_queue: FulfillmentQueueRepo
         self.payment_watches: PaymentWatchRepo
         self.cash_settlements: CashSettlementRepo
+        self.cash_vault: CashVaultRepo
         self.partner_allocations: PartnerAllocationsRepo
         self.profit_accruals: ProfitAccrualsRepo
         self.accounting_imports: AccountingImportsRepo
@@ -116,6 +118,7 @@ class AsyncpgUnitOfWork:
             self._pool,
             connection=self._connection,
         )
+        self.cash_vault = CashVaultRepo(self._pool, connection=self._connection)
         self.partner_allocations = PartnerAllocationsRepo(
             self._pool,
             connection=self._connection,

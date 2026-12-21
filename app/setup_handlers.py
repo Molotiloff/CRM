@@ -48,7 +48,7 @@ from middlewares.message_archive import (
 from middlewares.silent_accounting_chats import SilentAccountingChatsMiddleware
 from middlewares.widget_query import WidgetQueryMiddleware
 from services.accounting import MidnightProfitCapitalizationJob, ProfitValuationService
-from services.accounting.cash_vault import CashVaultService
+from services.accounting.cash_vault import CASH_VAULT_CITY, CashVaultService
 from services.admin_client import (
     ClientBootstrapService,
     ClientDirectoryService,
@@ -308,7 +308,7 @@ def setup_handlers(
     dp.include_router(payment_watch_handler.router)
 
     cash_vault = CashVaultService(
-        CashVaultRepo(container.pool), cash_chat_id=city_cash_chats.get("екб")
+        CashVaultRepo(container.pool), cash_chat_id=city_cash_chats.get(CASH_VAULT_CITY)
     )
     cash_vault_handler = CashVaultHandler(
         manager_repo, cash_vault, admin_user_ids=admin_user_list or (),

@@ -3,7 +3,9 @@ from __future__ import annotations
 import json
 from decimal import Decimal
 
-from domain import DealStatus
+import asyncpg
+
+from domain import DealStatus, DomainStateError
 from services.accounting.cash_settlement_models import (
     CashSettlementCommand,
     CashSettlementContext,
@@ -11,6 +13,23 @@ from services.accounting.cash_settlement_models import (
 )
 
 from .base import ConnectionBoundRepo
+
+_SETTLEMENT_RESULT = """
+    SELECT settlement.*, deal.client_id, client.chat_id AS client_chat_id,
+           client.name AS client_name,
+           COALESCE(vault.vault_balance_after, cash_account.balance) AS cash_balance,
+           CASE WHEN vault.id IS NOT NULL THEN 2 ELSE cash_account.precision END AS cash_precision,
+           client_account.balance AS client_balance,
+           client_account.precision AS client_precision
+    FROM settlement
+    JOIN deals deal ON deal.id = settlement.deal_id
+    JOIN clients client ON client.id = deal.client_id
+    LEFT JOIN cash_vault_transfers vault ON vault.id = settlement.vault_transfer_id
+    LEFT JOIN transactions cash_transaction ON cash_transaction.id = settlement.cash_transaction_id
+    LEFT JOIN client_accounts cash_account ON cash_account.id = cash_transaction.account_id
+    LEFT JOIN transactions client_transaction ON client_transaction.id = settlement.client_transaction_id
+    LEFT JOIN client_accounts client_account ON client_account.id = client_transaction.account_id
+"""
 
 
 class CashSettlementRepo(ConnectionBoundRepo):
@@ -111,34 +130,11 @@ class CashSettlementRepo(ConnectionBoundRepo):
         async with self._connection() as connection:
             row = await connection.fetchrow(
                 """
-                SELECT settlement.id, settlement.deal_id,
-                       deal.client_id, client.chat_id AS client_chat_id,
-                       client.name AS client_name,
-                       settlement.request_id, settlement.request_kind,
-                       settlement.currency_code, settlement.actual_qty,
-                       settlement.cash_transaction_id,
-                       cash_account.balance AS cash_balance,
-                       cash_account.precision AS cash_precision,
-                       settlement.client_transaction_id,
-                       client_account.balance AS client_balance,
-                       client_account.precision AS client_precision,
-                       settlement.position_move_id
-                FROM cash_settlements settlement
-                JOIN deals deal ON deal.id = settlement.deal_id
-                JOIN clients client ON client.id = deal.client_id
-                JOIN transactions cash_transaction
-                  ON cash_transaction.id = settlement.cash_transaction_id
-                JOIN client_accounts cash_account
-                  ON cash_account.id = cash_transaction.account_id
-                LEFT JOIN transactions client_transaction
-                  ON client_transaction.id = settlement.client_transaction_id
-                LEFT JOIN client_accounts client_account
-                  ON client_account.id = client_transaction.account_id
-                WHERE settlement.request_id = $1
-                """,
+                WITH settlement AS (SELECT * FROM cash_settlements WHERE request_id = $1)
+                """ + _SETTLEMENT_RESULT,
                 request_id,
             )
-        return self._result(row, repeated=False) if row is not None else None
+        return self._result(row) if row is not None else None
 
     async def insert(
         self,
@@ -146,41 +142,27 @@ class CashSettlementRepo(ConnectionBoundRepo):
         context: CashSettlementContext,
         command: CashSettlementCommand,
         actual_qty: Decimal,
-        cash_transaction_id: int,
+        cash_transaction_id: int | None,
+        vault_transfer_id: int | None,
         client_transaction_id: int | None,
         position_move_id: int | None,
     ) -> CashSettlementResult:
         async with self._connection() as connection:
             row = await connection.fetchrow(
                 """
-                WITH inserted AS (
+                WITH settlement AS (
                     INSERT INTO cash_settlements(
                         deal_id, request_id, request_kind, city, currency_code,
                         expected_qty, actual_qty, command_chat_id, command_message_id,
-                        cash_transaction_id, client_transaction_id, position_move_id,
+                        cash_transaction_id, vault_transfer_id, client_transaction_id, position_move_id,
                         evidence, settled_by_tg_user_id
                     )
                     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12,
-                            $13::jsonb, $14)
-                    RETURNING id, deal_id, request_id, request_kind, currency_code,
-                              actual_qty, cash_transaction_id, client_transaction_id,
-                              position_move_id
+                            $13, $14::jsonb, $15)
+                    ON CONFLICT (command_chat_id, command_message_id) DO NOTHING
+                    RETURNING *
                 )
-                SELECT inserted.*,
-                       cash_account.balance AS cash_balance,
-                       cash_account.precision AS cash_precision,
-                       client_account.balance AS client_balance,
-                       client_account.precision AS client_precision
-                FROM inserted
-                JOIN transactions cash_transaction
-                  ON cash_transaction.id = inserted.cash_transaction_id
-                JOIN client_accounts cash_account
-                  ON cash_account.id = cash_transaction.account_id
-                LEFT JOIN transactions client_transaction
-                  ON client_transaction.id = inserted.client_transaction_id
-                LEFT JOIN client_accounts client_account
-                  ON client_account.id = client_transaction.account_id
-                """,
+                """ + _SETTLEMENT_RESULT,
                 context.deal_id,
                 context.request_id,
                 context.request_kind,
@@ -191,45 +173,30 @@ class CashSettlementRepo(ConnectionBoundRepo):
                 command.city_chat_id,
                 command.command_message_id,
                 cash_transaction_id,
+                vault_transfer_id,
                 client_transaction_id,
                 position_move_id,
                 json.dumps(command.evidence),
                 command.actor_tg_user_id,
             )
-        return self._result(
-            row,
-            repeated=False,
-            client_id=context.client_id,
-            client_chat_id=context.client_chat_id,
-            client_name=context.client_name,
-        )
+        if row is None:
+            raise DomainStateError("По этому сообщению уже проводилась другая заявка.")
+        return self._result(row)
 
     @staticmethod
-    def _result(
-        row,
-        *,
-        repeated: bool,
-        client_id: int | None = None,
-        client_chat_id: int | None = None,
-        client_name: str | None = None,
-    ) -> CashSettlementResult:
+    def _result(row: asyncpg.Record) -> CashSettlementResult:
         return CashSettlementResult(
             settlement_id=int(row["id"]),
             deal_id=int(row["deal_id"]),
-            client_id=(int(row["client_id"]) if client_id is None else client_id),
-            client_chat_id=(
-                int(row["client_chat_id"])
-                if client_chat_id is None
-                else client_chat_id
-            ),
-            client_name=(
-                str(row["client_name"]) if client_name is None else client_name
-            ),
+            client_id=row["client_id"],
+            client_chat_id=row["client_chat_id"],
+            client_name=row["client_name"],
             request_id=str(row["request_id"]),
             request_kind=str(row["request_kind"]),
             currency=str(row["currency_code"]),
             actual_qty=Decimal(str(row["actual_qty"])),
-            cash_transaction_id=int(row["cash_transaction_id"]),
+            cash_transaction_id=row["cash_transaction_id"],
+            vault_transfer_id=row["vault_transfer_id"],
             cash_balance=Decimal(str(row["cash_balance"])),
             cash_precision=int(row["cash_precision"]),
             client_transaction_id=(
@@ -242,7 +209,7 @@ class CashSettlementRepo(ConnectionBoundRepo):
                 if row["position_move_id"] is not None
                 else None
             ),
-            repeated=repeated,
+            repeated=False,
             client_balance=(
                 Decimal(str(row["client_balance"]))
                 if row["client_balance"] is not None
