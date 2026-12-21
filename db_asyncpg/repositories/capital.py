@@ -51,6 +51,16 @@ class CapitalOwnersRepo(ConnectionBoundRepo):
             )
         return _owner(row) if row is not None else None
 
+    async def list_owners(self) -> tuple[CapitalOwner, ...]:
+        async with self._connection() as con:
+            rows = await con.fetch(
+                f"""
+                SELECT {_OWNER_COLUMNS} FROM capital_owners
+                ORDER BY is_active DESC, LOWER(name), id
+                """
+            )
+        return tuple(_owner(row) for row in rows)
+
     async def search_owners(self, name: str) -> tuple[CapitalOwner, ...]:
         async with self._connection() as con:
             rows = await con.fetch(

@@ -13,6 +13,11 @@ class CapitalOwners:
     def __init__(self, unit_of_work_factory: UnitOfWorkFactory) -> None:
         self._unit_of_work = unit_of_work_factory
 
+    async def list_owners(self, actor: CapitalActor) -> tuple[CapitalOwner, ...]:
+        require_operator(actor)
+        async with self._unit_of_work() as unit_of_work:
+            return await unit_of_work.capital_owners.list_owners()
+
     async def search(self, actor: CapitalActor, name: str) -> tuple[CapitalOwner, ...]:
         require_operator(actor)
         name = name.strip()

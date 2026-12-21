@@ -60,7 +60,7 @@ _PROMPTS = {
 _MENU = CapitalCard(
     "<b>Оборотка</b>",
     keys(
-        (button("Вкладчики", Action.SEARCH), button("Добавить вкладчика", Action.CREATE)),
+        (button("Вкладчики", Action.OWNERS), button("Добавить вкладчика", Action.CREATE)),
         (button("Внести", Action.DEPOSIT), button("Вернуть вклад", Action.WITHDRAW)),
         (button("Начисления", Action.PAYOUTS), button("История", Action.SEARCH)),
         (button("Прямые факты и выдачи", Action.FACTS),),
@@ -220,6 +220,8 @@ class CapitalHandler:
                 (button("Факт из журнала", Action.RECORDED_FACT), button("Подтвердить внешний факт", Action.MANUAL_FACT)),
                 (button("Подтвердить выдачу", Action.ISSUE), button("Отмена или сверка", Action.CANCEL)),
             ))
+        if action is Action.OWNERS:
+            return views.owners_card(await self._capital.owners.list_owners(actor), data.page)
         if action is Action.OWNER:
             return views.owner_card(await self._capital.owners.get(actor, owner_id=forms.record_id(key)))
         if action is Action.HISTORY:

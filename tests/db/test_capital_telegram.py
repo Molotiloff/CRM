@@ -159,6 +159,55 @@ async def test_work_room_requires_named_staff_and_does_not_run_onboarding_or_wal
         assert await con.fetchval("SELECT COUNT(*) FROM transactions") == 0
 
 
+async def test_owners_button_lists_all_owners_and_opens_active_cards(
+    pool: asyncpg.Pool, telegram: Telegram,
+) -> None:
+    menu = await telegram.write("/оборотка")
+    assert menu is not None
+    empty = await telegram.click(menu, "Вкладчики")
+    assert empty is not None and empty.text == "Вкладчиков пока нет."
+
+    async with pool.acquire() as con:
+        await con.execute(
+            """
+            INSERT INTO capital_owners (name)
+            SELECT 'Вкладчик ' || LPAD(n::text, 2, '0') FROM generate_series(13, 1, -1) AS n
+            """
+        )
+        await con.execute(
+            "INSERT INTO capital_owners (name, is_active) VALUES ('Архив <&>', FALSE)"
+        )
+
+    first = await telegram.click(menu, "Вкладчики")
+    assert first is not None and first.reply_markup is not None
+    assert "Страница 1 из 2" in first.text
+    assert telegram.requests[-1].protect_content is True
+    labels = [row[0].text for row in first.reply_markup.inline_keyboard]
+    assert [label.split(" · ")[-1] for label in labels[:-1]] == [
+        f"Вкладчик {number:02d}" for number in range(1, 13)
+    ]
+    assert labels[-1] == "Дальше"
+    assert await telegram.click(first, "Дальше", user=MEMBER) is None
+
+    second = await telegram.click(first, "Дальше")
+    assert second is not None and second.reply_markup is not None
+    assert "Страница 2 из 2" in second.text
+    assert "<b>Неактивные</b>" in second.text and "Архив &lt;&amp;&gt;" in second.text
+    label = second.reply_markup.inline_keyboard[0][0].text
+    assert label.endswith(" · Вкладчик 13")
+    card = await telegram.click(second, label)
+    assert card is not None and "<b>Вкладчик 13</b>" in card.text
+    assert any(
+        button.text == "Основной кошелёк"
+        for row in card.reply_markup.inline_keyboard for button in row
+    )
+    previous = await telegram.click(second, "Назад")
+    assert previous is not None and previous.reply_markup == first.reply_markup
+
+    history = await telegram.form(menu, "История", "Вкладчик 13")
+    assert history.text == "Выберите вкладчика."
+
+
 @pytest.mark.parametrize("telegram", [None], indirect=True)
 async def test_missing_work_chat_disables_capital_without_intercepting_other_commands(
     pool: asyncpg.Pool, telegram: Telegram,

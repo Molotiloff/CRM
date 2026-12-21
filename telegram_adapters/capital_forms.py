@@ -28,6 +28,7 @@ from services.capital.transfer_models import CapitalTransferCommand, CapitalTran
 
 
 class CapitalAction(StrEnum):
+    OWNERS = "owners"
     SEARCH = "search"
     CREATE = "new"
     OWNER = "owner"

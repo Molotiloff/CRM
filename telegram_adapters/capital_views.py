@@ -31,6 +31,7 @@ from services.number_formatting import format_amount_core
 from .capital_forms import CapitalAction, CapitalButton
 
 _PAGE_SIZE = 6
+_OWNER_PAGE_SIZE = 12
 PAYOUT_LABELS = {
     PayoutKind.FIXED_INTEREST: "Фиксированные проценты",
     PayoutKind.PROFIT_SHARE: "Доля прибыли 50/50",
@@ -81,6 +82,30 @@ def money(amount: Decimal, currency: CurrencyCode, precision: int | None = None)
 
 def _change(before: Decimal, after: Decimal, currency: CurrencyCode, precision: int | None = None) -> str:
     return f"{money(before, currency, precision)} → {money(after, currency, precision)}"
+
+
+def owners_card(owners: tuple[CapitalOwner, ...], page: int) -> CapitalCard:
+    if not owners:
+        return CapitalCard("Вкладчиков пока нет.")
+
+    last = (len(owners) - 1) // _OWNER_PAGE_SIZE
+    page = max(0, min(page, last))
+    window = owners[page * _OWNER_PAGE_SIZE : (page + 1) * _OWNER_PAGE_SIZE]
+    lines = ["<b>Вкладчики</b>"]
+    rows: list[tuple[InlineKeyboardButton, ...]] = [
+        (button(f"№{owner.owner_id} · {owner.name[:55]}", CapitalAction.OWNER, str(owner.owner_id)),)
+        for owner in window if owner.is_active
+    ]
+    inactive = [f"№{owner.owner_id} · {safe(owner.name, 55)}" for owner in window if not owner.is_active]
+    if inactive:
+        lines.extend(("", "<b>Неактивные</b>", *inactive))
+    if last:
+        lines.append(f"\nСтраница {page + 1} из {last + 1}")
+        rows.append(tuple(
+            button(label, CapitalAction.OWNERS, page=index)
+            for label, index in (("Назад", page - 1), ("Дальше", page + 1)) if 0 <= index <= last
+        ))
+    return CapitalCard("\n".join(lines), keys(*rows) if rows else None)
 
 
 def owner_card(owner: CapitalOwner) -> CapitalCard:
