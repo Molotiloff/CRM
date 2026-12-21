@@ -78,16 +78,21 @@ class DealTelegramSyncService:
         ):
             # Omitting reply_markup on a Telegram text edit can remove the buttons.
             markup = self._exchange_markup(context, body, role) if active and exchange else None
+            text = (
+                base_text
+                if exchange and role == "client" and status == "done"
+                else self._builder.card_text(
+                    base_text,
+                    status=status,
+                    payload=event_payload,
+                    client_facing=role == "client",
+                )
+            )
             try:
                 await self._messenger.edit_text(
                     chat_id=chat_id,
                     message_id=message_id,
-                    text=self._builder.card_text(
-                        base_text,
-                        status=status,
-                        payload=event_payload,
-                        client_facing=role == "client",
-                    ),
+                    text=text,
                     reply_markup=markup,
                     preserve_reply_markup=active and not exchange,
                 )

@@ -697,9 +697,12 @@ class TestEditCore:
         client_card = next(edit for edit in reversed(messenger.edits) if edit.chat_id == CLIENT_CHAT)
         assert "152’900.00 rub" in client_card.text
         assert "1’745.43 usdt" in client_card.text
-        assert "Проведена" in client_card.text
+        assert "<b>Статус</b>" not in client_card.text
+        assert client_card.text.endswith("1’745.43 usdt</code>")
+        assert client_card.reply_markup is None
         request_card = next(edit for edit in reversed(messenger.edits) if edit.chat_id == REQUEST_CHAT)
         assert request_card.reply_markup is None
+        assert "<b>Статус CRM</b>: <code>Сделка завершена</code>" in request_card.text
 
         # The command may still reference an outdated copy, even after a status refresh.
         await edit(23, 159550)
@@ -713,9 +716,12 @@ class TestEditCore:
         assert Decimal(latest.body.get("recv_amount")) == Decimal("157200")
         assert latest.status == "done"
         assert Decimal(latest.body.get("pay_amount")) == Decimal("1794.52")
-        assert "Проведена" in next(
-            edit for edit in reversed(messenger.edits) if edit.chat_id == CLIENT_CHAT
-        ).text
+        client_card = next(edit for edit in reversed(messenger.edits) if edit.chat_id == CLIENT_CHAT)
+        assert "157’200.00 rub" in client_card.text
+        assert "<b>Статус</b>" not in client_card.text
+        assert client_card.reply_markup is None
+        request_card = next(edit for edit in reversed(messenger.edits) if edit.chat_id == REQUEST_CHAT)
+        assert "<b>Статус CRM</b>: <code>Сделка завершена</code>" in request_card.text
 
         before = await tx_rows(pool, client_id)
         edit_count = len(messenger.edits)

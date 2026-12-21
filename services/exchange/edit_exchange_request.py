@@ -138,7 +138,6 @@ class EditExchangeRequest(_ExchangeUseCaseBase):
 
         completed = transaction_result.status is DealStatus.DONE
         if completed:
-            new_client_text += "\n----\n<b>Статус</b>: <code>Проведена</code>"
             request_text += "\n----\n<b>Статус CRM</b>: <code>Сделка завершена</code>"
 
         if single_request_chat_card:

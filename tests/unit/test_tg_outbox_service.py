@@ -98,7 +98,13 @@ async def test_exchange_completion_only_edits_cards(source: str) -> None:
         (-777001, 202),
     }
     client_card = next(edit for edit in messenger.edits if edit.chat_id == -100500)
-    assert "Проведена" in (client_card.text or "")
+    assert client_card.text == (
+        "<b>Заявка</b>: <code>12345678</code>\n"
+        "-----\n"
+        "<b>Получаем</b>: <code>100.00 usdt</code>\n"
+        "<b>Курс</b>: <code>95.5</code>\n"
+        "<b>Отдаём</b>: <code>9’550.00 rub</code>"
+    )
 
 
 @pytest.mark.parametrize("source", ["tg_bot", "crm"])
@@ -155,7 +161,7 @@ async def test_exchange_cards_use_current_terms_and_status_when_deal_snapshot_is
     assert "150.25 usdt" in client_card.text
     assert "13’700.00 rub" in client_card.text
     assert "91.18" in client_card.text
-    assert "Проведена" in client_card.text
+    assert "<b>Статус</b>" not in client_card.text
     assert "9’550.00" not in client_card.text
 
 
@@ -187,9 +193,8 @@ async def test_terminal_status_strips_card_keyboards() -> None:
     assert all(edit.reply_markup is None for edit in messenger.edits)
     client_edit = next(edit for edit in messenger.edits if edit.chat_id == -100500)
     request_edit = next(edit for edit in messenger.edits if edit.chat_id == -777001)
-    assert "<b>Статус</b>: <code>Проведена</code>" in (client_edit.text or "")
-    assert "Статус CRM" not in (client_edit.text or "")
-    assert "Сделка завершена" in (request_edit.text or "")
+    assert "<b>Статус</b>" not in (client_edit.text or "")
+    assert "<b>Статус CRM</b>: <code>Сделка завершена</code>" in (request_edit.text or "")
 
 
 @pytest.mark.asyncio
@@ -277,7 +282,8 @@ async def test_source_update_refreshes_cards_without_status_notification() -> No
     assert (button.text, button.callback_data) == ("Занести в таблицу", "req:table_done:5051")
 
 
-async def test_source_update_of_shared_request_card_keeps_both_buttons() -> None:
+@pytest.mark.parametrize("status", ["new", "done"])
+async def test_source_update_of_shared_request_card_preserves_work_chat_behavior(status: str) -> None:
     class SharedRequestRepository(FakeDeliveryRepository):
         async def get_deal_delivery_context(self, deal_id: int):
             context = await super().get_deal_delivery_context(deal_id)
@@ -287,13 +293,17 @@ async def test_source_update_of_shared_request_card_keeps_both_buttons() -> None
 
     messenger = FakeMessenger()
     service = _sync_service(repository=SharedRequestRepository(), messenger=messenger)
-    await service.deliver(_item(status="new", kind="deal_source_updated"))
+    await service.deliver(_item(status=status, kind="deal_source_updated"))
 
     (card,) = messenger.edits
     assert (card.chat_id, card.message_id) == (-777001, 202)
-    assert [button.callback_data for button in card.reply_markup.inline_keyboard[0]] == [
-        "req:table_done:5051", "req_cancel:12345678:5051",
-    ]
+    if status == "new":
+        assert [button.callback_data for button in card.reply_markup.inline_keyboard[0]] == [
+            "req:table_done:5051", "req_cancel:12345678:5051",
+        ]
+    else:
+        assert card.reply_markup is None
+        assert "<b>Статус CRM</b>: <code>Сделка завершена</code>" in card.text
 
 
 @pytest.mark.asyncio
