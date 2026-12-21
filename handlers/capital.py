@@ -22,6 +22,7 @@ from services.capital.models import (
     StatementAccessPreview,
     WalletBindingPreview,
 )
+from services.capital.payout_models import InterestTermsPreview
 from services.capital.payout_posting_models import FixedPayoutPosting
 from services.capital.transfer_models import CAPITAL_PREVIEW_LIFETIME, CapitalTransferKind
 from telegram_adapters import capital_forms as forms
@@ -45,6 +46,10 @@ _PROMPTS = {
     Action.CREATE: "Имя вкладчика | проценты или 50/50",
     Action.BIND_WALLET: "Введите ID действующего клиента, чей кошелёк нужно привязать.",
     Action.BIND_PERSONAL: "Введите проверенный Telegram user_id вкладчика либо «отозвать».",
+    Action.SET_INTEREST: (
+        "Процент в месяц | дата начала ГГГГ-ММ-ДД | валюта вклада | валюта выплаты\n"
+        "Например, 2,5 | 2027-01-01 | RUB | RUB"
+    ),
     Action.WALLET_DEPOSIT: f"Взнос через основной кошелёк\n{_TRANSFER_FIELDS}",
     Action.WALLET_WITHDRAW: f"Возврат через основной кошелёк\n{_TRANSFER_FIELDS}",
     Action.DIRECT_DEPOSIT: f"Прямой взнос\n{_TRANSFER_FIELDS} | ID подтверждённого факта прихода",
@@ -77,7 +82,7 @@ class _Prompt:
 
 
 _LocalPayload = (
-    CreateCapitalOwner | WalletBindingPreview | StatementAccessPreview | ManualCapitalFact
+    CreateCapitalOwner | WalletBindingPreview | StatementAccessPreview | InterestTermsPreview | ManualCapitalFact
     | forms.DirectIssue | CancelDirectWithdrawal
 )
 
@@ -333,6 +338,9 @@ class CapitalHandler:
             body = (f"Личная выписка вкладчика №{access.current.owner_id}\n"
                     f"Было: {access.current.telegram_user_id or '—'}\nTelegram user_id: {user_id or 'отозвать доступ'}")
             return self._prepare_local(prompt.actor_id, access, body)
+        if action is Action.SET_INTEREST:
+            terms = await self._capital.interest_settings.preview(actor, forms.interest_settings(forms.record_id(key), text))
+            return self._prepare_local(prompt.actor_id, terms, views.interest_terms_preview(terms), label="Сохранить ставку")
         if action in _TRANSFERS:
             return await self._transfer_form(actor, action, text)
         if action is Action.FIXED:
@@ -420,6 +428,9 @@ class CapitalHandler:
                 access = await self._capital.statement_access.confirm(actor, command)
                 status = "подтверждён" if access.telegram_user_id is not None else "отозван"
                 result = CapitalCard(f"Доступ к личной выписке вкладчика №{access.owner_id} {status}.")
+            elif isinstance(command, InterestTermsPreview):
+                terms = await self._capital.interest_settings.confirm(actor, command)
+                result = CapitalCard(f"Условия фиксированных процентов для вкладчика №{command.owner.owner_id} сохранены · версия №{terms.id}.")
             elif isinstance(command, ManualCapitalFact):
                 result = CapitalCard(views.fact_text(await self._capital.direct_facts.register_manual(actor, command)))
             elif isinstance(command, forms.DirectIssue):

@@ -26,6 +26,7 @@ from .payout_models import (
     InterestTerms,
     PayoutPreview,
     ProfitSplitSettings,
+    SetInterestTerms,
 )
 from .payout_posting_models import (
     FixedPayoutPosting,
@@ -50,6 +51,8 @@ class CapitalOwnerRepositoryPort(Protocol):
     async def search_owners(self, name: str) -> tuple[CapitalOwner, ...]: ...
 
     async def get_owner(self, owner_id: int, *, lock: bool = False) -> CapitalOwner | None: ...
+
+    async def enable_fixed_interest(self, owner_id: int) -> None: ...
 
     async def change_wallet(
         self, expected: WalletBinding, *, client_id: int, actor_id: int,
@@ -124,7 +127,11 @@ class CapitalDirectOperationRepositoryPort(Protocol):
 class CapitalPayoutPreviewRepositoryPort(Protocol):
     async def get_interest_policy(self) -> InterestPolicy | None: ...
 
-    async def get_interest_terms(self, owner_id: int, currency_code: str, *, before: date) -> tuple[InterestTerms, ...]: ...
+    async def get_interest_terms(
+        self, owner_id: int, currency_code: str, *, before: date | None = None,
+    ) -> tuple[InterestTerms, ...]: ...
+
+    async def add_interest_terms(self, command: SetInterestTerms, *, actor_id: int) -> InterestTerms: ...
 
     async def get_interest_movements(
         self, owner_id: int, currency_code: str, *, before: date,

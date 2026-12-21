@@ -82,6 +82,19 @@ class CapitalOwnersRepo(ConnectionBoundRepo):
             )
         return _owner(row) if row is not None else None
 
+    async def enable_fixed_interest(self, owner_id: int) -> None:
+        async with self._connection() as con:
+            updated_id = await con.fetchval(
+                """
+                UPDATE capital_owners SET payout_kind='fixed_interest'
+                WHERE id=$1 AND is_active AND payout_kind IS NULL
+                RETURNING id
+                """,
+                owner_id,
+            )
+        if updated_id is None:
+            raise DomainStateError("Вид выплат изменился. Нужен новый предпросмотр.")
+
     async def change_wallet(self, expected: WalletBinding, *, client_id: int, actor_id: int) -> WalletBinding:
         async with self._connection() as con:
             version = await con.fetchval(

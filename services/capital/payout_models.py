@@ -2,15 +2,16 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, time
-from decimal import Decimal
+from decimal import Decimal, localcontext
 from enum import StrEnum
 from uuid import UUID
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from db_asyncpg.ports.clients import ActiveClientWallet
+from db_asyncpg.utils import quantize_amount
 from domain import CurrencyCode, DomainValidationError
 
-from .models import WalletBinding
+from .models import CapitalOwner, WalletBinding
 
 CAPITAL_CURRENCIES = frozenset({CurrencyCode("RUB"), CurrencyCode("USDT")})
 
@@ -84,6 +85,35 @@ class InterestTerms:
     @property
     def monthly_fraction(self) -> Decimal:
         return self.monthly_rate.scaleb(-2) if self.unit is MonthlyRateUnit.PERCENT else self.monthly_rate
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class SetInterestTerms:
+    owner_id: int
+    principal_currency: CurrencyCode
+    effective_from: date
+    monthly_percent: Decimal
+    payout_currency: CurrencyCode
+
+    def __post_init__(self) -> None:
+        if self.owner_id <= 0 or self.owner_id >= 2**63:
+            raise DomainValidationError("Укажите положительный ID вкладчика.")
+        if self.principal_currency not in CAPITAL_CURRENCIES or self.payout_currency not in CAPITAL_CURRENCIES:
+            raise DomainValidationError("Валюта вклада и валюта выплаты должны быть RUB или USDT.")
+        rate = self.monthly_percent
+        if not rate.is_finite() or not 0 <= rate < Decimal("1e26"):
+            raise DomainValidationError("Укажите неотрицательную месячную ставку в процентах.")
+        with localcontext(prec=40):
+            if quantize_amount(rate, 12) != rate:
+                raise DomainValidationError("Укажите ставку с точностью до 12 знаков после запятой.")
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class InterestTermsPreview:
+    actor_id: int
+    owner: CapitalOwner
+    command: SetInterestTerms
+    versions: tuple[InterestTerms, ...]
 
 
 @dataclass(frozen=True, slots=True)

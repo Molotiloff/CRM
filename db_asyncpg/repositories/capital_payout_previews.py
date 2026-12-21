@@ -3,6 +3,8 @@ from __future__ import annotations
 from datetime import date, datetime
 from uuid import UUID
 
+import asyncpg
+
 from domain import CurrencyCode, DomainStateError
 from services.capital.payout_models import (
     ApprovedBy,
@@ -16,9 +18,19 @@ from services.capital.payout_models import (
     PayoutPreview,
     PayoutPreviewKind,
     ProfitSplitSettings,
+    SetInterestTerms,
 )
 
 from .base import ConnectionBoundRepo
+
+_INTEREST_TERMS_COLUMNS = "id, effective_from, monthly_rate, rate_unit, payout_currency_code, approved_by_tg_user_id, approved_at"
+
+
+def _interest_terms(row: asyncpg.Record) -> InterestTerms:
+    return InterestTerms(
+        row["id"], row["effective_from"], row["monthly_rate"], MonthlyRateUnit(row["rate_unit"]),
+        CurrencyCode(row["payout_currency_code"]), ApprovedBy(row["approved_by_tg_user_id"], row["approved_at"]),
+    )
 
 
 class CapitalPayoutPreviewsRepo(ConnectionBoundRepo):
@@ -33,22 +45,35 @@ class CapitalPayoutPreviewsRepo(ConnectionBoundRepo):
             ApprovedBy(row["approved_by_tg_user_id"], row["approved_at"]),
         )
 
-    async def get_interest_terms(self, owner_id: int, currency_code: str, *, before: date) -> tuple[InterestTerms, ...]:
+    async def get_interest_terms(
+        self, owner_id: int, currency_code: str, *, before: date | None = None,
+    ) -> tuple[InterestTerms, ...]:
         async with self._connection() as con:
             rows = await con.fetch(
-                """
-                SELECT id, effective_from, monthly_rate, rate_unit, payout_currency_code,
-                       approved_by_tg_user_id, approved_at
-                FROM capital_interest_terms
-                WHERE owner_id=$1 AND principal_currency_code=$2 AND effective_from<$3
+                f"""
+                SELECT {_INTEREST_TERMS_COLUMNS} FROM capital_interest_terms
+                WHERE owner_id=$1 AND principal_currency_code=$2 AND ($3::date IS NULL OR effective_from<$3)
                 ORDER BY effective_from, id
                 """,
                 owner_id, currency_code, before,
             )
-        return tuple(InterestTerms(
-            row["id"], row["effective_from"], row["monthly_rate"], MonthlyRateUnit(row["rate_unit"]),
-            CurrencyCode(row["payout_currency_code"]), ApprovedBy(row["approved_by_tg_user_id"], row["approved_at"]),
-        ) for row in rows)
+        return tuple(_interest_terms(row) for row in rows)
+
+    async def add_interest_terms(self, command: SetInterestTerms, *, actor_id: int) -> InterestTerms:
+        async with self._connection() as con:
+            row = await con.fetchrow(
+                f"""
+                INSERT INTO capital_interest_terms (
+                    owner_id, principal_currency_code, effective_from, monthly_rate, rate_unit,
+                    payout_currency_code, approved_by_tg_user_id
+                ) VALUES ($1, $2, $3, $4, 'monthly_percent', $5, $6)
+                RETURNING {_INTEREST_TERMS_COLUMNS}
+                """,
+                command.owner_id, command.principal_currency.value, command.effective_from,
+                command.monthly_percent, command.payout_currency.value, actor_id,
+            )
+        assert row is not None
+        return _interest_terms(row)
 
     async def get_interest_movements(
         self, owner_id: int, currency_code: str, *, before: date,

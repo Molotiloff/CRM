@@ -83,6 +83,7 @@ from services.capital.direct_facts import CapitalDirectFacts
 from services.capital.direct_transfers import CapitalDirectTransfers
 from services.capital.fixed_interest import CapitalFixedInterest
 from services.capital.interest_expenses import InterestExpenses
+from services.capital.interest_settings import CapitalInterestSettings
 from services.capital.owners import CapitalOwners
 from services.capital.payout_corrections import CapitalPayoutCorrections
 from services.capital.payout_posting import CapitalPayoutPosting
@@ -254,6 +255,7 @@ class CapitalServices:
     statement_access: CapitalStatementBindings
     statements: CapitalStatements
     interest_expenses: InterestExpenses
+    interest_settings: CapitalInterestSettings
     transfers: CapitalWalletTransfers
     direct_facts: CapitalDirectFacts
     direct_transfers: CapitalDirectTransfers
@@ -517,6 +519,7 @@ class ApplicationContainer:
                 statement_access=CapitalStatementBindings(unit_of_work_factory),
                 statements=CapitalStatements(CapitalStatementsRepo(pool)),
                 interest_expenses=InterestExpenses(CapitalInterestExpensesRepo(pool)),
+                interest_settings=CapitalInterestSettings(unit_of_work_factory),
                 transfers=CapitalWalletTransfers(unit_of_work_factory),
                 direct_facts=CapitalDirectFacts(unit_of_work_factory),
                 direct_transfers=CapitalDirectTransfers(unit_of_work_factory),

@@ -22,6 +22,7 @@ from services.capital.payout_models import (
     PayoutMonth,
     ProfitSplitCommand,
     ReportedProfit,
+    SetInterestTerms,
 )
 from services.capital.payout_posting_models import PayoutCorrectionCommand
 from services.capital.transfer_models import CapitalTransferCommand, CapitalTransferKind
@@ -36,6 +37,7 @@ class CapitalAction(StrEnum):
     PERSONAL = "personal"
     BIND_WALLET = "wallet"
     BIND_PERSONAL = "access"
+    SET_INTEREST = "set_interest"
     DEPOSIT = "deposit"
     WITHDRAW = "withdraw"
     WALLET_DEPOSIT = "wd"
@@ -147,6 +149,17 @@ def fixed_interest(text: str) -> FixedInterestCommand:
     owner, period, principal, rate, approved = _parts(text, 5)
     return FixedInterestCommand(
         record_id(owner), _month(period), CurrencyCode(principal), _optional_decimal(rate), _optional_decimal(approved),
+    )
+
+
+def interest_settings(owner_id: int, text: str) -> SetInterestTerms:
+    rate, effective_from, principal, payout = _parts(text, 4)
+    return SetInterestTerms(
+        owner_id=owner_id,
+        monthly_percent=_decimal(rate.removesuffix("%").strip()),
+        effective_from=_date(effective_from),
+        principal_currency=CurrencyCode(principal),
+        payout_currency=CurrencyCode(payout),
     )
 
 

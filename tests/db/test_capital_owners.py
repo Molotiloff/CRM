@@ -20,6 +20,7 @@ from services.capital.direct_facts import CapitalDirectFacts
 from services.capital.direct_transfers import CapitalDirectTransfers
 from services.capital.fixed_interest import CapitalFixedInterest
 from services.capital.interest_expenses import InterestExpenses
+from services.capital.interest_settings import CapitalInterestSettings
 from services.capital.models import CapitalActor, CapitalBalance, CreateCapitalOwner, PayoutKind
 from services.capital.owners import CapitalOwners
 from services.capital.payout_corrections import CapitalPayoutCorrections
@@ -42,6 +43,7 @@ def capital(pool: asyncpg.Pool) -> CapitalServices:
         statement_access=CapitalStatementBindings(factory),
         statements=CapitalStatements(CapitalStatementsRepo(pool)),
         interest_expenses=InterestExpenses(CapitalInterestExpensesRepo(pool)),
+        interest_settings=CapitalInterestSettings(factory),
         transfers=CapitalWalletTransfers(factory),
         direct_facts=CapitalDirectFacts(factory),
         direct_transfers=CapitalDirectTransfers(factory),

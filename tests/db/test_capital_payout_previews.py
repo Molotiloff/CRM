@@ -10,15 +10,17 @@ from functools import partial
 import asyncpg
 import pytest
 
+from db_asyncpg.repositories.capital_payout_previews import CapitalPayoutPreviewsRepo
 from db_asyncpg.repositories.clients import ClientsRepo
 from db_asyncpg.uow import AsyncpgUnitOfWork
-from domain import CurrencyCode, DomainStateError
+from domain import CurrencyCode, DomainStateError, DomainValidationError
 from domain.user_role import UserRole
 from services.capital.bindings import CapitalWalletBindings
 from services.capital.direct_facts import CapitalDirectFacts
 from services.capital.direct_models import CapitalFactTerms, ManualCapitalFact
 from services.capital.direct_transfers import CapitalDirectTransfers
 from services.capital.fixed_interest import CapitalFixedInterest
+from services.capital.interest_settings import CapitalInterestSettings
 from services.capital.models import CapitalActor, CreateCapitalOwner, PayoutKind
 from services.capital.owners import CapitalOwners
 from services.capital.payout_models import (
@@ -27,6 +29,7 @@ from services.capital.payout_models import (
     ProfitSplitCommand,
     ProfitWarning,
     ReportedProfit,
+    SetInterestTerms,
 )
 from services.capital.profit_split import CapitalProfitSplit
 from services.capital.transfer_models import CapitalTransferCommand, CapitalTransferKind
@@ -170,7 +173,12 @@ async def test_edits_and_term_changes_invalidate_older_approval_candidates(pool:
     with pytest.raises(DomainStateError, match="уже заменён"):
         await fixed.approve(MANAGER, preview_id=first.draft.id)
 
-    await _approve_terms(pool, owner_id, "3.5")
+    settings = CapitalInterestSettings(partial(AsyncpgUnitOfWork, pool))
+    changed = await settings.preview(MANAGER, SetInterestTerms(
+        owner_id=owner_id, principal_currency=RUB, payout_currency=USDT,
+        effective_from=date(2024, 1, 1), monthly_percent=Decimal("3.5"),
+    ))
+    await settings.confirm(MANAGER, changed)
     with pytest.raises(DomainStateError, match="изменились"):
         await fixed.approve(MANAGER, preview_id=revised.draft.id)
     left, right = await asyncio.gather(fixed.preview(MANAGER, command), fixed.preview(ADMIN, command))
@@ -180,6 +188,76 @@ async def test_edits_and_term_changes_invalidate_older_approval_candidates(pool:
         assert all(row["approved_at"] is None for row in rows)
         assert len([row for row in rows if row["superseded_at"] is None]) == 1
     await _assert_no_payout_postings(pool, capital_moves=1)
+
+
+async def test_two_confirmations_keep_one_rate_version(pool: asyncpg.Pool) -> None:
+    async with pool.acquire() as con:
+        owner_id = await con.fetchval("INSERT INTO capital_owners (name) VALUES ('Existing owner') RETURNING id")
+    settings = CapitalInterestSettings(partial(AsyncpgUnitOfWork, pool))
+    command = SetInterestTerms(
+        owner_id=owner_id, principal_currency=RUB, payout_currency=RUB,
+        effective_from=date(2024, 1, 1), monthly_percent=Decimal("2.5"),
+    )
+    manager = await settings.preview(MANAGER, command)
+    admin = await settings.preview(ADMIN, replace(command, monthly_percent=Decimal("3")))
+    results = await asyncio.gather(
+        settings.confirm(MANAGER, manager), settings.confirm(ADMIN, admin), return_exceptions=True,
+    )
+    saved = [result for result in results if not isinstance(result, BaseException)]
+    errors = [result for result in results if isinstance(result, DomainStateError)]
+    assert len(saved) == len(errors) == 1
+    assert "изменились" in str(errors[0])
+
+    retry = await settings.preview(MANAGER, replace(command, monthly_percent=saved[0].monthly_rate))
+    assert await settings.confirm(MANAGER, retry) == saved[0]
+    async with pool.acquire() as con:
+        assert await con.fetchval("SELECT COUNT(*) FROM capital_interest_terms") == 1
+        assert await con.fetchval("SELECT payout_kind FROM capital_owners WHERE id=$1", owner_id) == "fixed_interest"
+
+
+async def test_currency_changes_and_profit_share_are_validated(pool: asyncpg.Pool) -> None:
+    owner_id, _ = await _fixed_owner(pool)
+    factory = partial(AsyncpgUnitOfWork, pool)
+    settings = CapitalInterestSettings(factory)
+    command = SetInterestTerms(
+        owner_id=owner_id, principal_currency=RUB, payout_currency=RUB,
+        effective_from=date(2024, 1, 1), monthly_percent=Decimal("2.5"),
+    )
+    await settings.confirm(MANAGER, await settings.preview(MANAGER, command))
+    with pytest.raises(DomainValidationError, match="первого числа"):
+        await settings.preview(MANAGER, replace(command, effective_from=date(2024, 1, 10), payout_currency=USDT))
+    next_month = await settings.preview(MANAGER, replace(command, effective_from=date(2024, 2, 1), payout_currency=USDT))
+    assert (await settings.confirm(MANAGER, next_month)).payout_currency == USDT
+
+    profit_owner = await CapitalOwners(factory).create(
+        MANAGER, CreateCapitalOwner(name="Profit share recipient", payout_kind=PayoutKind.PROFIT_SHARE),
+    )
+    with pytest.raises(DomainStateError, match="50/50"):
+        await settings.preview(MANAGER, replace(command, owner_id=profit_owner.owner_id))
+
+
+async def test_interest_settings_roll_back_owner_kind_and_version(
+    pool: asyncpg.Pool, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async with pool.acquire() as con:
+        owner_id = await con.fetchval("INSERT INTO capital_owners (name) VALUES ('Existing owner') RETURNING id")
+    settings = CapitalInterestSettings(partial(AsyncpgUnitOfWork, pool))
+    preview = await settings.preview(MANAGER, SetInterestTerms(
+        owner_id=owner_id, principal_currency=RUB, payout_currency=RUB,
+        effective_from=date(2024, 1, 1), monthly_percent=Decimal("2.5"),
+    ))
+    original = CapitalPayoutPreviewsRepo.add_interest_terms
+
+    async def fail_after_insert(self, command, *, actor_id):
+        await original(self, command, actor_id=actor_id)
+        raise RuntimeError("interrupted")
+
+    monkeypatch.setattr(CapitalPayoutPreviewsRepo, "add_interest_terms", fail_after_insert)
+    with pytest.raises(RuntimeError, match="interrupted"):
+        await settings.confirm(MANAGER, preview)
+    async with pool.acquire() as con:
+        assert await con.fetchval("SELECT COUNT(*) FROM capital_interest_terms") == 0
+        assert await con.fetchval("SELECT payout_kind FROM capital_owners WHERE id=$1", owner_id) is None
 
 
 async def test_split_uses_approved_ids_and_profit_warning_does_not_block_approval(pool: asyncpg.Pool) -> None:

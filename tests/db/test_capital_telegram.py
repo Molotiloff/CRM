@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import replace
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from decimal import Decimal
 from itertools import count
 
@@ -348,6 +348,50 @@ async def test_owner_bindings_and_private_statement_use_only_the_confirmed_user(
     await telegram.click(revoked, "Подтвердить")
     assert await telegram.click(result, "Дальше", user=9001) is None
     assert telegram.answers[-1].text == "Личная выписка недоступна."
+
+
+async def test_configure_interest_from_existing_owner_card_without_paying(
+    pool: asyncpg.Pool, telegram: Telegram,
+) -> None:
+    async with pool.acquire() as con:
+        owner_id = await con.fetchval(
+            "INSERT INTO capital_owners (name, monthly_rate) VALUES ('Вкладчик <&>', 0.02) RETURNING id"
+        )
+    menu = await telegram.write("/оборотка")
+    directory = await telegram.click(menu, "Вкладчики")
+    card = await telegram.click(directory, f"№{owner_id} · Вкладчик <&>")
+    preview = await telegram.form(card, "Настроить процент", "2,5% | 2027-01-01 | RUB | USDT")
+    assert "Вкладчик &lt;&amp;&gt;" in preview.text
+    assert "2.5% в месяц" in preview.text and "01.01.2027" in preview.text
+    assert "Валюта вклада: RUB" in preview.text and "Валюта выплаты: USDT" in preview.text
+    assert (await telegram.click(preview, "Сохранить ставку", user=ADMIN_ID)).text.endswith("сотрудником.")
+    async with pool.acquire() as con:
+        assert await con.fetchval("SELECT COUNT(*) FROM capital_interest_terms") == 0
+        assert await con.fetchval("SELECT payout_kind FROM capital_owners WHERE id=$1", owner_id) is None
+
+    saved = await telegram.click(preview, "Сохранить ставку")
+    replay = await telegram.click(preview, "Сохранить ставку")
+    assert saved.text == replay.text and "сохранены" in saved.text
+
+    amendment = await telegram.form(card, "Настроить процент", "3 | 2027-01-15 | RUB | USDT")
+    assert "Условия на эту дату до изменения: 2.5% в месяц · выплата USDT" in amendment.text
+    assert "сохранены" in (await telegram.click(amendment, "Сохранить ставку")).text
+    async with pool.acquire() as con:
+        records = await con.fetch(
+            """
+            SELECT owner_id, principal_currency_code, effective_from, monthly_rate,
+                   rate_unit, payout_currency_code, approved_by_tg_user_id
+            FROM capital_interest_terms ORDER BY id
+            """
+        )
+        assert [tuple(row) for row in records] == [
+            (owner_id, "RUB", date(2027, 1, 1), Decimal("2.5"), "monthly_percent", "USDT", MANAGER_ID),
+            (owner_id, "RUB", date(2027, 1, 15), Decimal("3"), "monthly_percent", "USDT", MANAGER_ID),
+        ]
+        owner = await con.fetchrow("SELECT payout_kind, monthly_rate FROM capital_owners WHERE id=$1", owner_id)
+        assert tuple(owner) == ("fixed_interest", Decimal("0.02"))
+        for table in ("transactions", "capital_moves", "capital_payouts", "tg_outbox"):
+            assert await con.fetchval(f"SELECT COUNT(*) FROM {table}") == 0
 
 
 async def test_direct_deposit_reservation_and_issue_use_existing_capital_facts(

@@ -21,6 +21,7 @@ from services.capital.models import (
 )
 from services.capital.payout_models import (
     FixedInterestPreview,
+    InterestTermsPreview,
     PayoutDestination,
     ProfitSplitPreview,
     ProfitWarning,
@@ -32,7 +33,7 @@ from services.capital.transfer_models import (
     CapitalTransferKind,
     CapitalTransferPreview,
 )
-from services.number_formatting import format_amount_core
+from services.number_formatting import format_amount_core, format_rate
 
 from .capital_forms import CapitalAction, CapitalButton
 
@@ -130,14 +131,34 @@ def owner_card(owner: CapitalOwner) -> CapitalCard:
     key = str(owner.owner_id)
     wallet = f"клиент №{owner.wallet_binding.client_id}" if owner.wallet_binding.client_id else "ожидает привязки"
     payout = PAYOUT_LABELS[owner.payout_kind] if owner.payout_kind is not None else "Вид выплат не утверждён"
+    rows: list[tuple[InlineKeyboardButton, ...]] = [
+        (button("Выписка", CapitalAction.HISTORY, key),),
+        (button("Основной кошелёк", CapitalAction.BIND_WALLET, key),
+         button("Доступ к личной выписке", CapitalAction.BIND_PERSONAL, key)),
+    ]
+    if owner.payout_kind is not PayoutKind.PROFIT_SHARE:
+        rows.append((button("Настроить процент", CapitalAction.SET_INTEREST, key),))
     return CapitalCard(
         f"<b>{safe(owner.name)}</b> · вкладчик №{key}\n"
         f"{payout}\nОсновной кошелёк: {wallet}",
-        keys(
-            (button("Выписка", CapitalAction.HISTORY, key),),
-            (button("Основной кошелёк", CapitalAction.BIND_WALLET, key),
-             button("Доступ к личной выписке", CapitalAction.BIND_PERSONAL, key)),
-        ),
+        keys(*rows),
+    )
+
+
+def interest_terms_preview(preview: InterestTermsPreview) -> str:
+    command = preview.command
+    current = next((term for term in reversed(preview.versions) if term.effective_from <= command.effective_from), None)
+    previous = (
+        f"{format_rate(current.monthly_fraction.scaleb(2))}% в месяц · выплата {current.payout_currency.value}"
+        if current is not None else "—"
+    )
+    return (
+        f"<b>Фиксированные проценты</b>\n{safe(preview.owner.name)} · вкладчик №{command.owner_id}\n"
+        f"Валюта вклада: {command.principal_currency.value}\n"
+        f"Условия на эту дату до изменения: {previous}\n"
+        f"Новая ставка: <b>{format_rate(command.monthly_percent)}% в месяц</b>\n"
+        f"Дата начала: {command.effective_from:%d.%m.%Y}\n"
+        f"Валюта выплаты: {command.payout_currency.value}"
     )
 
 
