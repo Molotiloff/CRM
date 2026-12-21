@@ -32,6 +32,7 @@ from telegram_adapters.auth import (
 )
 from telegram_adapters.capital_forms import CapitalAction as Action
 from telegram_adapters.capital_views import CapitalCard, button, confirm_card, keys, money, safe
+from telegram_adapters.text_chunks import split_telegram_text
 
 if TYPE_CHECKING:
     from app.container import CapitalServices
@@ -57,14 +58,11 @@ _PROMPTS = {
     Action.CORRECTION: "Номер исходной проводки кошелька | изменение суммы со знаком | причина",
 }
 
-_MENU = CapitalCard(
-    "<b>Оборотка</b>",
-    keys(
-        (button("Вкладчики", Action.OWNERS), button("Добавить вкладчика", Action.CREATE)),
-        (button("Внести", Action.DEPOSIT), button("Вернуть вклад", Action.WITHDRAW)),
-        (button("Начисления", Action.PAYOUTS), button("История", Action.SEARCH)),
-        (button("Прямые факты и выдачи", Action.FACTS),),
-    ),
+_MENU_KEYBOARD = keys(
+    (button("Вкладчики", Action.OWNERS), button("Добавить вкладчика", Action.CREATE)),
+    (button("Внести", Action.DEPOSIT), button("Вернуть вклад", Action.WITHDRAW)),
+    (button("Начисления", Action.PAYOUTS), button("История", Action.SEARCH)),
+    (button("Прямые факты и выдачи", Action.FACTS),),
 )
 
 
@@ -150,8 +148,16 @@ class CapitalHandler:
         return None
 
     async def _menu(self, message: Message) -> None:
-        if await self._message_actor(message) is not None:
-            await _send(message, _MENU)
+        actor = await self._message_actor(message)
+        if actor is None:
+            return
+        owners = await self._capital.statements.owner_balances(actor)
+        chunks = split_telegram_text(views.work_menu_text(owners))
+        for index, chunk in enumerate(chunks):
+            await message.answer(
+                chunk, parse_mode=None, protect_content=True,
+                reply_markup=_MENU_KEYBOARD if index == len(chunks) - 1 else None,
+            )
 
     async def _personal(self, message: Message) -> None:
         user = message.from_user

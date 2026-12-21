@@ -12,7 +12,13 @@ from services.capital.direct_models import (
     DirectCapitalOperation,
     DirectCapitalState,
 )
-from services.capital.models import CapitalOwner, CapitalPayoutStatus, CapitalStatement, PayoutKind
+from services.capital.models import (
+    CapitalOwner,
+    CapitalOwnerBalances,
+    CapitalPayoutStatus,
+    CapitalStatement,
+    PayoutKind,
+)
 from services.capital.payout_models import (
     FixedInterestPreview,
     PayoutDestination,
@@ -82,6 +88,18 @@ def money(amount: Decimal, currency: CurrencyCode, precision: int | None = None)
 
 def _change(before: Decimal, after: Decimal, currency: CurrencyCode, precision: int | None = None) -> str:
     return f"{money(before, currency, precision)} → {money(after, currency, precision)}"
+
+
+def work_menu_text(owners: tuple[CapitalOwnerBalances, ...]) -> str:
+    lines = ["Оборотка", ""]
+    for owner in owners:
+        name = " ".join(owner.name.split())
+        status = " (неактивен)" if not owner.is_active else ""
+        amounts = " · ".join(money(balance.amount, balance.currency) for balance in owner.balances)
+        lines.append(f"№{owner.owner_id} · {name}{status} — {amounts or '0'}")
+    if not owners:
+        lines.append("Вкладчиков пока нет.")
+    return "\n".join(lines)
 
 
 def owners_card(owners: tuple[CapitalOwner, ...], page: int) -> CapitalCard:

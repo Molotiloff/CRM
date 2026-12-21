@@ -11,6 +11,7 @@ from services.capital.models import (
     CapitalBalance,
     CapitalMovement,
     CapitalOwner,
+    CapitalOwnerBalances,
     CapitalPayout,
     CapitalPayoutAdjustment,
     CapitalProfitShare,
@@ -140,6 +141,29 @@ class CapitalOwnersRepo(ConnectionBoundRepo):
 
 
 class CapitalStatementsRepo(ConnectionBoundRepo):
+    async def get_owner_balances(self) -> tuple[CapitalOwnerBalances, ...]:
+        async with self._connection() as con:
+            rows = await con.fetch(
+                """
+                SELECT o.id AS owner_id, o.name, o.is_active, b.currency_code, b.balance
+                FROM capital_owners o
+                LEFT JOIN capital_owner_balances b ON b.owner_id=o.id
+                ORDER BY o.is_active DESC, LOWER(o.name), o.id, b.currency_code
+                """
+            )
+        owners = {row["owner_id"]: row for row in rows}
+        balances = _by_owner(
+            (row for row in rows if row["currency_code"] is not None),
+            lambda row: CapitalBalance(CurrencyCode(row["currency_code"]), row["balance"]),
+        )
+        return tuple(
+            CapitalOwnerBalances(
+                owner_id=owner_id, name=row["name"], is_active=row["is_active"],
+                balances=tuple(balances[owner_id]),
+            )
+            for owner_id, row in owners.items()
+        )
+
     async def get_turnover(self, *, recent_limit: int) -> CapitalTurnover:
         return await self._read(
             "SELECT id, name FROM capital_owners WHERE is_active ORDER BY LOWER(name), id",

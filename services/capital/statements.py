@@ -3,7 +3,7 @@ from __future__ import annotations
 from domain import DomainStateError
 
 from .access import require_capital_reader, require_operator
-from .models import CapitalActor, CapitalStatement, CapitalTurnover
+from .models import CapitalActor, CapitalOwnerBalances, CapitalStatement, CapitalTurnover
 from .ports import CapitalStatementRepositoryPort
 
 TURNOVER_ACTIVITY_LIMIT = 50
@@ -12,6 +12,10 @@ TURNOVER_ACTIVITY_LIMIT = 50
 class CapitalStatements:
     def __init__(self, repository: CapitalStatementRepositoryPort) -> None:
         self._repository = repository
+
+    async def owner_balances(self, actor: CapitalActor) -> tuple[CapitalOwnerBalances, ...]:
+        require_operator(actor)
+        return await self._repository.get_owner_balances()
 
     async def turnover(self, actor: CapitalActor) -> CapitalTurnover:
         require_capital_reader(actor)

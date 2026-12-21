@@ -60,10 +60,13 @@ async def test_personal_viewer_has_no_work_permissions() -> None:
         await CapitalStatements(reader).work(VIEWER, owner_id=5)
     with pytest.raises(DomainStateError):
         await CapitalStatements(reader).turnover(VIEWER)
+    with pytest.raises(DomainStateError):
+        await CapitalStatements(reader).owner_balances(VIEWER)
 
     uow_factory.assert_not_called()
     reader.get_work_statement.assert_not_awaited()
     reader.get_turnover.assert_not_awaited()
+    reader.get_owner_balances.assert_not_awaited()
 
 
 @pytest.mark.parametrize("telegram_user_id", [0, None])

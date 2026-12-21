@@ -77,6 +77,14 @@ class CapitalBalance:
     amount: Decimal
 
 
+@dataclass(frozen=True, slots=True, kw_only=True)
+class CapitalOwnerBalances:
+    owner_id: int
+    name: str
+    is_active: bool
+    balances: tuple[CapitalBalance, ...]
+
+
 @dataclass(frozen=True, slots=True)
 class CapitalMovement:
     movement_id: int

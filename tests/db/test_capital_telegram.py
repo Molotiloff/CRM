@@ -141,7 +141,7 @@ async def test_work_room_requires_named_staff_and_does_not_run_onboarding_or_wal
 ) -> None:
     manager = await telegram.write("/оборотка")
     admin = await telegram.write("/оборотка", user=ADMIN_ID)
-    assert manager.text == admin.text == "<b>Оборотка</b>"
+    assert manager.text == admin.text == "Оборотка\n\nВкладчиков пока нет."
     assert (await telegram.write("/оборотка", user=MEMBER)).text.endswith("админов.")
     assert (await telegram.write("/оборотка", chat=OTHER, user=ADMIN_ID)).text.endswith("чате оборотки.")
     assert (await telegram.write("/оборотка", chat=ADMIN_ID, user=ADMIN_ID)).text.endswith("чате оборотки.")
@@ -157,6 +157,68 @@ async def test_work_room_requires_named_staff_and_does_not_run_onboarding_or_wal
     async with pool.acquire() as con:
         assert await con.fetchval("SELECT COUNT(*) FROM clients WHERE chat_id=$1", WORK) == 0
         assert await con.fetchval("SELECT COUNT(*) FROM transactions") == 0
+
+
+async def test_work_menu_shows_current_capital_by_owner_and_currency(
+    pool: asyncpg.Pool, telegram: Telegram,
+) -> None:
+    async with pool.acquire() as con:
+        primary = await con.fetchval("INSERT INTO capital_owners (name) VALUES ('Бета <&>') RETURNING id")
+        empty = await con.fetchval("INSERT INTO capital_owners (name) VALUES ('Альфа') RETURNING id")
+        archive = await con.fetchval(
+            "INSERT INTO capital_owners (name, is_active) VALUES ('Архив', FALSE) RETURNING id"
+        )
+        await con.execute(
+            "INSERT INTO capital_moves (owner_id, amount) VALUES ($1, 1500.25), ($1, -500), ($2, 20)",
+            primary, archive,
+        )
+        await con.execute(
+            """
+            INSERT INTO capital_moves
+                (owner_id, amount, currency_code, kind, manual_rub_rate, source_ref, idempotency_key)
+            VALUES ($1, 12.123456, 'USDT', 'deposit', 85, 'test:menu:usdt', 'test:menu:usdt')
+            """,
+            primary,
+        )
+
+    menu = await telegram.write("/оборотка")
+    assert menu is not None
+    assert menu.text == (
+        f"Оборотка\n\n№{empty} · Альфа — 0\n"
+        f"№{primary} · Бета <&> — 1’000.25 RUB · 12.123456 USDT\n"
+        f"№{archive} · Архив (неактивен) — 20 RUB"
+    )
+    assert telegram.requests[-1].parse_mode is None
+    assert telegram.requests[-1].protect_content is True
+    directory = await telegram.click(menu, "Вкладчики")
+    assert directory is not None and "Вкладчики" in directory.text
+
+    async with pool.acquire() as con:
+        await con.execute("INSERT INTO capital_moves (owner_id, amount) VALUES ($1, 50)", primary)
+    refreshed = await telegram.write("/оборотка")
+    assert refreshed is not None and "1’050.25 RUB · 12.123456 USDT" in refreshed.text
+
+
+async def test_work_menu_splits_long_lists_and_puts_buttons_after_the_last_owner(
+    pool: asyncpg.Pool, telegram: Telegram,
+) -> None:
+    async with pool.acquire() as con:
+        await con.execute(
+            """
+            INSERT INTO capital_owners (name)
+            SELECT 'Вкладчик ' || LPAD(n::text, 2, '0') || ' ' || REPEAT('💠', 120)
+            FROM generate_series(1, 24) AS n
+            """
+        )
+    menu = await telegram.write("/оборотка")
+    assert menu is not None and menu.reply_markup is not None
+    assert len(telegram.requests) == 2
+    assert telegram.requests[0].reply_markup is None
+    assert all(request.protect_content and request.parse_mode is None for request in telegram.requests)
+    assert all(len(request.text.encode("utf-16-le")) // 2 <= 4096 for request in telegram.requests)
+    text = "".join(request.text for request in telegram.requests)
+    assert all(f"Вкладчик {number:02d}" in text for number in range(1, 25))
+    assert menu.text.endswith(" — 0")
 
 
 async def test_owners_button_lists_all_owners_and_opens_active_cards(

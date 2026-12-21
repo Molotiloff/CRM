@@ -13,6 +13,7 @@ from .direct_models import (
 from .interest_expense_models import InterestExpenseEntry
 from .models import (
     CapitalOwner,
+    CapitalOwnerBalances,
     CapitalStatement,
     CapitalTurnover,
     CreateCapitalOwner,
@@ -62,6 +63,8 @@ class CapitalOwnerRepositoryPort(Protocol):
 
 
 class CapitalStatementRepositoryPort(Protocol):
+    async def get_owner_balances(self) -> tuple[CapitalOwnerBalances, ...]: ...
+
     async def get_turnover(self, *, recent_limit: int) -> CapitalTurnover: ...
 
     async def get_work_statement(self, owner_id: int) -> CapitalStatement | None: ...
