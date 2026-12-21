@@ -4,8 +4,12 @@ import asyncio
 from datetime import UTC, datetime
 from decimal import Decimal
 
+import pytest
+
 from domain import SettlementReviewStatus
+from handlers.payment_watch import PaymentWatchHandler
 from services.payment_watch import (
+    PaymentWatchError,
     PaymentWatchPoller,
     PaymentWatchService,
     StartPaymentWatchCommand,
@@ -48,7 +52,11 @@ class TronscanGatewayStub:
         pass
 
 
-async def test_start_watch_uses_transport_neutral_command() -> None:
+@pytest.mark.parametrize(("text", "amount"), [
+    ("/отпр тест 10000", Decimal("10000")),
+    ("/отпр тест 1,5кк", Decimal("1500000")),
+])
+async def test_start_watch_uses_transport_neutral_command(text: str, amount: Decimal) -> None:
     repo = StartWatchRepoStub()
     withdrawal = ClientWithdrawalStub()
     service = PaymentWatchService(
@@ -57,6 +65,7 @@ async def test_start_watch_uses_transport_neutral_command() -> None:
         fulfillment_queue_service=withdrawal,
     )
 
+    test_mode, manager_note = PaymentWatchHandler._parse_send_command(text)
     started = await service.start_watch(
         StartPaymentWatchCommand(
             chat_id=100,
@@ -65,8 +74,8 @@ async def test_start_watch_uses_transport_neutral_command() -> None:
             reply_text=f"Кошелёк: {TRON_ADDRESS}",
             reply_caption=None,
             created_by_user_id=300,
-            test_mode=True,
-            manager_note="10000",
+            test_mode=test_mode,
+            manager_note=manager_note,
             command_message_id=201,
         )
     )
@@ -76,9 +85,15 @@ async def test_start_watch_uses_transport_neutral_command() -> None:
     assert withdrawal.command.chat_id == 100
     assert withdrawal.command.reply_message_id == 200
     assert withdrawal.command.command_message_id == 201
-    assert withdrawal.command.requested_qty == Decimal("10000")
+    assert withdrawal.command.requested_qty == amount
     assert withdrawal.command.mode == "TEST_THEN_MAIN"
     assert withdrawal.command.phase == "TEST"
+
+
+@pytest.mark.parametrize("value", ["1кк2", "1кк+2кк", "NaN"])
+def test_send_command_rejects_malformed_amount(value: str) -> None:
+    with pytest.raises(PaymentWatchError, match="должен быть числом"):
+        PaymentWatchHandler._parse_send_command(f"/отпр {value}")
 
 
 def test_extract_tron_address_accepts_text_or_caption() -> None:

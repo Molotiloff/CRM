@@ -39,9 +39,10 @@ def test_parse_best_change_command_accepts_decimal_comma_and_bot_suffix() -> Non
     )
 
 
-def test_parse_best_change_history_command_requires_explicit_date() -> None:
+@pytest.mark.parametrize("amount", ["1000,5", "1,0005к"])
+def test_parse_best_change_history_command_requires_explicit_date(amount: str) -> None:
     assert parse_best_change_history_command(
-        "/бест@skyex_bot история 10.08.2026 покупка тюм 1000,5 87 86,2"
+        f"/бест@skyex_bot история 10.08.2026 покупка тюм {amount} 87 86,2"
     ) == (
         date(2026, 8, 10),
         BestChangeOperation.PURCHASE,
@@ -86,9 +87,10 @@ def test_parse_best_change_period_rejects_invalid_value() -> None:
         parse_best_change_period("август")
 
 
-def test_parse_best_change_payment_command_keeps_reference() -> None:
+@pytest.mark.parametrize("amount", ["3,123456", "0,003123456к"])
+def test_parse_best_change_payment_command_keeps_reference(amount: str) -> None:
     assert parse_best_change_payment_command(
-        "/бест выплата coindrop 08.2026 3,123456 tx hash 42"
+        f"/бест выплата coindrop 08.2026 {amount} tx hash 42"
     ) == (
         BestChangePaymentKind.COINDROP,
         date(2026, 8, 1),
@@ -142,9 +144,10 @@ def test_parse_best_change_reversal_command(
     assert parse_best_change_reversal_command(text) == expected
 
 
-def test_parse_best_change_correction_command_keeps_reason() -> None:
+@pytest.mark.parametrize("amount", ["1000", "1к"])
+def test_parse_best_change_correction_command_keeps_reason(amount: str) -> None:
     assert parse_best_change_correction_command(
-        "/бест исправить 17 продажа члб 1000 87 88,2 опечатка в курсе"
+        f"/бест исправить 17 продажа члб {amount} 87 88,2 опечатка в курсе"
     ) == (
         17,
         BestChangeOperation.SALE,
@@ -162,6 +165,7 @@ def test_parse_best_change_correction_command_keeps_reason() -> None:
         "/бест продажа члб 1000 87",
         "/бест обмен члб 1000 87 88",
         "/бест продажа члб сто 87 88",
+        "/бест продажа члб 11кк 87к 88",
     ],
 )
 def test_parse_best_change_command_rejects_invalid_input(text: str) -> None:

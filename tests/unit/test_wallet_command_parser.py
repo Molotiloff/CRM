@@ -87,6 +87,7 @@ def test_partner_usdt_send_requires_positive_amount(command: str) -> None:
     [
         ("/перевод 1000 Иван Иванов", Decimal("1000"), "RUB", "Иван Иванов"),
         ("/перевод 2,50 USDT Клиент А", Decimal("2.50"), "USDT", "Клиент А"),
+        ("/перевод 1,5кк RUB Клиент 2кк", Decimal("1500000"), "RUB", "Клиент 2кк"),
     ],
 )
 def test_parse_client_transfer(
@@ -95,7 +96,10 @@ def test_parse_client_transfer(
     assert WalletsHandler._parse_transfer(command) == (amount, currency, recipient)
 
 
-@pytest.mark.parametrize("command", ["/перевод", "/перевод 0 Иван", "/перевод abc Иван"])
+@pytest.mark.parametrize("command", [
+    "/перевод", "/перевод 0 Иван", "/перевод abc Иван",
+    "/перевод 1кк2 Иван", "/перевод 1кк+2кк Иван",
+])
 def test_invalid_client_transfer(command: str) -> None:
     with pytest.raises(ValueError):
         WalletsHandler._parse_transfer(command)

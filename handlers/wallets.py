@@ -28,6 +28,7 @@ from services.crm.client_transfer_service import (
     ClientTransferService,
 )
 from services.crm.client_transfer_workflow import ClientTransferWorkflow
+from services.expression_calculator import parse_amount_literal
 from services.number_formatting import format_amount_core
 from services.receipts import ReceiptImageBuilder
 from services.wallets import WalletInteractionService
@@ -237,7 +238,7 @@ class WalletsHandler:
                 await message.answer("Для изменения ответьте на чек: /перевод <новая сумма>")
                 return
             try:
-                new_amount = Decimal(parts[1].replace(",", "."))
+                new_amount = parse_amount_literal(parts[1])
                 if not new_amount.is_finite() or new_amount <= 0:
                     raise InvalidOperation
             except InvalidOperation:
@@ -362,7 +363,7 @@ class WalletsHandler:
                 "Использование: /перевод 1000 Имя чата или /перевод 100 USDT Имя чата"
             )
         try:
-            amount = Decimal(parts[1].replace(",", "."))
+            amount = parse_amount_literal(parts[1])
         except InvalidOperation:
             raise ValueError("Некорректная сумма перевода") from None
         if not amount.is_finite() or amount <= 0:

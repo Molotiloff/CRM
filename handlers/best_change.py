@@ -30,6 +30,7 @@ from services.best_change import (
     format_payment_reversal_result,
     previous_month,
 )
+from services.expression_calculator import parse_amount_literal
 from telegram_adapters.auth import manager_or_admin_message_required
 
 _LOCAL_TIMEZONE = ZoneInfo("Asia/Yekaterinburg")
@@ -353,9 +354,9 @@ def _parse_best_change_deal_values(
     if operation is None:
         raise ValueError("Направление должно быть «покупка» или «продажа».")
     try:
-        qty, market_rate, client_rate = (
-            Decimal(value.replace(",", ".")) for value in parts[2:]
-        )
+        qty = parse_amount_literal(parts[2])
+        market_rate = Decimal(parts[3].replace(",", "."))
+        client_rate = Decimal(parts[4].replace(",", "."))
     except InvalidOperation:
         raise ValueError("Количество и курсы должны быть числами.") from None
     return operation, parts[1], qty, market_rate, client_rate
@@ -388,7 +389,7 @@ def parse_best_change_payment_command(
     if kind is None:
         raise ValueError("Получатель должен быть «партнер» или «coindrop».")
     try:
-        amount = Decimal(parts[4].replace(",", "."))
+        amount = parse_amount_literal(parts[4])
     except InvalidOperation:
         raise ValueError("Сумма выплаты должна быть числом.") from None
     return kind, parse_best_change_period(parts[3]), amount, " ".join(parts[5:])
@@ -434,22 +435,9 @@ def parse_best_change_correction_command(
         deal_id = int(parts[2])
     except ValueError:
         raise ValueError("ID сделки должен быть целым числом.") from None
-    operation = _OPERATION_ALIASES.get(parts[3].lower())
-    if operation is None:
-        raise ValueError("Направление должно быть «покупка» или «продажа».")
-    try:
-        qty, market_rate, client_rate = (
-            Decimal(value.replace(",", ".")) for value in parts[5:8]
-        )
-    except InvalidOperation:
-        raise ValueError("Количество и курсы должны быть числами.") from None
     return (
         deal_id,
-        operation,
-        parts[4],
-        qty,
-        market_rate,
-        client_rate,
+        *_parse_best_change_deal_values(parts[3:8]),
         " ".join(parts[8:]),
     )
 

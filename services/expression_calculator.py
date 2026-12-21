@@ -10,7 +10,7 @@ class CalcError(Exception):
 
 # Суффикс «к»/«k» после числа = ×1000 за каждую букву (кириллица и латиница,
 # оба регистра). 40к → 40000, 40кк → 40 000 000, 40,5к → 40500, 20к/77 → 20000/77.
-_K_SUFFIX_RE = re.compile(r"(\d+(?:\.\d+)?|\.\d+)([kKкК]+)")
+_K_SUFFIX_RE = re.compile(r"(?<![\w.,])(\d+(?:[.,]\d+)?|[.,]\d+)([kKкК]+)(?![\w.,])")
 
 
 def expand_k_suffix(s: str) -> str:
@@ -21,12 +21,18 @@ def expand_k_suffix(s: str) -> str:
     изменений. Поэтому безопасно для текстов с кодами валют (AED 30k → AED 30000).
     """
     def _repl(m: re.Match[str]) -> str:
+        coefficient = Decimal(m.group(1).replace(",", "."))
         with localcontext() as context:
-            context.prec = 28
-            value = Decimal(m.group(1)) * (Decimal(1000) ** len(m.group(2)))
+            context.prec = len(coefficient.as_tuple().digits)
+            value = coefficient.scaleb(3 * len(m.group(2)))
         return f"{value:f}"
 
     return _K_SUFFIX_RE.sub(_repl, s)
+
+
+def parse_amount_literal(text: str) -> Decimal:
+    """Parse a single amount with an optional к/k suffix, not an expression."""
+    return Decimal(expand_k_suffix(text.strip().replace(",", ".")))
 
 
 def _tokenize(s):

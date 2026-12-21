@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import logging
 from datetime import UTC, datetime, timedelta
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 from typing import cast
 
 from db_asyncpg.ports.administration import SettingsRepositoryPort
@@ -15,6 +15,7 @@ from services.accounting.fulfillment_service import (
     FulfillmentQueueService,
 )
 from services.admin_client import USDT_WALLET_SETTING_KEY
+from services.expression_calculator import parse_amount_literal
 from services.payment_watch.address_parser import extract_tron_address
 from services.payment_watch.message_builder import PaymentWatchMessageBuilder
 from services.payment_watch.models import (
@@ -92,6 +93,14 @@ class PaymentWatchService:
         if self.fulfillment_queue_service is None:
             raise PaymentWatchError("Учёт вывода USDT недоступен.")
         try:
+            requested_qty = (
+                parse_amount_literal(command.manager_note)
+                if command.manager_note is not None
+                else None
+            )
+        except InvalidOperation as exc:
+            raise PaymentWatchError("Сумма отправки USDT должна быть числом.") from exc
+        try:
             started = await self.fulfillment_queue_service.start_client_withdrawal(
                 StartFulfillmentExecution(
                     chat_id=command.chat_id,
@@ -100,11 +109,7 @@ class PaymentWatchService:
                     address=address,
                     our_address=our_address,
                     actor_tg_user_id=command.created_by_user_id,
-                    requested_qty=(
-                        Decimal(command.manager_note.replace(",", "."))
-                        if command.manager_note is not None
-                        else None
-                    ),
+                    requested_qty=requested_qty,
                     mode=mode,
                     phase=phase,
                     timeout_at=timeout_at,

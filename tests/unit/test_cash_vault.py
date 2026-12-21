@@ -22,20 +22,24 @@ EKB_CHAT = -10007801
 
 
 @pytest.mark.parametrize(
-    ("text", "photo", "chat_id", "user_id", "manager", "direction", "expected_error"),
+    ("text", "photo", "chat_id", "user_id", "manager", "direction", "expected_amount", "expected_error"),
     [
-        ("/инкас 100,50", True, EKB_CHAT, 42, False, CashVaultDirection.TO_VAULT, None),
-        ("/касса 25", False, EKB_CHAT, 44, True, CashVaultDirection.TO_CASH, None),
-        ("/инкас 100", False, EKB_CHAT, 42, False, CashVaultDirection.TO_VAULT, None),
-        ("/касса 25", False, -10007802, 42, False, None, "только в чате кассы Екатеринбурга"),
-        ("/касса 25", False, EKB_CHAT, 44, False, None, "только для менеджеров"),
-        ("/касса -25", False, EKB_CHAT, 42, False, None, "Использование"),
-        ("/касса 0", False, EKB_CHAT, 42, False, None, "положительную сумму"),
-        ("/инкас 2,345", True, EKB_CHAT, 42, False, None, "Использование"),
+        ("/инкас 100,50", True, EKB_CHAT, 42, False, CashVaultDirection.TO_VAULT, "100.50", None),
+        ("/касса 25", False, EKB_CHAT, 44, True, CashVaultDirection.TO_CASH, "25", None),
+        ("/инкас 100", False, EKB_CHAT, 42, False, CashVaultDirection.TO_VAULT, "100", None),
+        ("/инкас 11кк", False, EKB_CHAT, 42, False, CashVaultDirection.TO_VAULT, "11000000", None),
+        ("/касса 1,5KK", True, EKB_CHAT, 44, True, CashVaultDirection.TO_CASH, "1500000", None),
+        ("/касса 25", False, -10007802, 42, False, None, None, "только в чате кассы Екатеринбурга"),
+        ("/касса 25", False, EKB_CHAT, 44, False, None, None, "только для менеджеров"),
+        ("/касса -25кк", False, EKB_CHAT, 42, False, None, None, "Использование"),
+        ("/касса 0кк", False, EKB_CHAT, 42, False, None, None, "положительную сумму"),
+        ("/инкас 2,345", True, EKB_CHAT, 42, False, None, None, "Использование"),
+        ("/инкас 1кк2", False, EKB_CHAT, 42, False, None, None, "Использование"),
+        ("/инкас 1кк+2кк", False, EKB_CHAT, 42, False, None, None, "Использование"),
     ],
 )
 async def test_vault_commands_dispatch_from_text_and_photo(
-    text, photo, chat_id, user_id, manager, direction, expected_error, monkeypatch
+    text, photo, chat_id, user_id, manager, direction, expected_amount, expected_error, monkeypatch
 ) -> None:
     repository = SimpleNamespace(transfer=AsyncMock(
         return_value=CashVaultTransfer(Decimal("1000"), Decimal("500"))
@@ -68,7 +72,7 @@ async def test_vault_commands_dispatch_from_text_and_photo(
         repository.transfer.assert_awaited_once()
         command = repository.transfer.call_args.args[0]
         assert command.direction == direction
-        assert command.amount == Decimal(text.split()[1].replace(",", "."))
+        assert command.amount == Decimal(expected_amount)
         assert command.actor_tg_user_id == user_id
         assert command.photo_file_id == ("photo" if photo else None)
         assert "Хранилище" in answer.call_args.args[0]

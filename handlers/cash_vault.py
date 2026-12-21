@@ -16,6 +16,7 @@ from services.accounting.cash_vault import (
     CashVaultDirection,
     CashVaultService,
 )
+from services.expression_calculator import expand_k_suffix
 from services.number_formatting import format_amount_core
 from telegram_adapters.auth import require_manager_or_admin_message
 
@@ -49,11 +50,11 @@ class CashVaultHandler:
         ):
             return
 
-        args = (command.args or "").strip()
+        args = expand_k_suffix((command.args or "").strip())
         to_vault = command.command.casefold() == "инкас"
         if _AMOUNT_RE.fullmatch(args) is None:
             name = "/инкас" if to_vault else "/касса"
-            await message.answer(f"Использование: {name} <сумма>. Например: {name} 10000,50.")
+            await message.answer(f"Использование: {name} <сумма>. Например: {name} 10000,50 или {name} 1,5кк.")
             return
         amount = Decimal(args.replace(",", "."))
         try:

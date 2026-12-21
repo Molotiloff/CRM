@@ -26,6 +26,7 @@ from services.capital.payout_models import (
 )
 from services.capital.payout_posting_models import PayoutCorrectionCommand
 from services.capital.transfer_models import CapitalTransferCommand, CapitalTransferKind
+from services.expression_calculator import parse_amount_literal
 
 
 class CapitalAction(StrEnum):
@@ -103,9 +104,9 @@ def _optional(text: str) -> str | None:
     return None if text == "-" else text
 
 
-def _decimal(text: str) -> Decimal:
+def _decimal(text: str, *, allow_k_suffix: bool = False) -> Decimal:
     try:
-        value = Decimal(text.replace(",", "."))
+        value = parse_amount_literal(text) if allow_k_suffix else Decimal(text.replace(",", "."))
     except InvalidOperation as exc:
         raise DomainValidationError("Укажите сумму или курс числом.") from exc
     if not value.is_finite():
@@ -113,8 +114,8 @@ def _decimal(text: str) -> Decimal:
     return value
 
 
-def _optional_decimal(text: str) -> Decimal | None:
-    return None if text == "-" else _decimal(text)
+def _optional_decimal(text: str, *, allow_k_suffix: bool = False) -> Decimal | None:
+    return None if text == "-" else _decimal(text, allow_k_suffix=allow_k_suffix)
 
 
 def _date(text: str) -> date:
@@ -140,7 +141,8 @@ def transfer(text: str, kind: CapitalTransferKind, *, direct_fact: bool) -> tupl
     fields = _parts(text, 7 if direct_fact else 6)
     owner, currency, amount, moved_on, rate, comment = fields[:6]
     return CapitalTransferCommand(
-        owner_id=record_id(owner), kind=kind, currency=CurrencyCode(currency), amount=_decimal(amount),
+        owner_id=record_id(owner), kind=kind, currency=CurrencyCode(currency),
+        amount=_decimal(amount, allow_k_suffix=True),
         move_at=_date(moved_on), manual_rub_rate=_optional_decimal(rate), comment=_optional(comment),
     ), fields[6] if direct_fact else None
 
@@ -148,7 +150,8 @@ def transfer(text: str, kind: CapitalTransferKind, *, direct_fact: bool) -> tupl
 def fixed_interest(text: str) -> FixedInterestCommand:
     owner, period, principal, rate, approved = _parts(text, 5)
     return FixedInterestCommand(
-        record_id(owner), _month(period), CurrencyCode(principal), _optional_decimal(rate), _optional_decimal(approved),
+        record_id(owner), _month(period), CurrencyCode(principal), _optional_decimal(rate),
+        _optional_decimal(approved, allow_k_suffix=True),
     )
 
 
@@ -166,13 +169,18 @@ def interest_settings(owner_id: int, text: str) -> SetInterestTerms:
 def split(text: str) -> ProfitSplitCommand:
     period, amount, *report = _parts(text, 2, 5)
     month = _month(period)
-    reported = ReportedProfit(month, CurrencyCode(report[0]), _decimal(report[1]), report[2]) if report else None
-    return ProfitSplitCommand(month, _decimal(amount), reported)
+    reported = (
+        ReportedProfit(month, CurrencyCode(report[0]), _decimal(report[1], allow_k_suffix=True), report[2])
+        if report else None
+    )
+    return ProfitSplitCommand(month, _decimal(amount, allow_k_suffix=True), reported)
 
 
 def correction(text: str) -> PayoutCorrectionCommand:
     original, amount, reason = _parts(text, 3)
-    return PayoutCorrectionCommand(original_transaction_id=record_id(original), amount_delta=_decimal(amount), reason=reason)
+    return PayoutCorrectionCommand(
+        original_transaction_id=record_id(original), amount_delta=_decimal(amount, allow_k_suffix=True), reason=reason,
+    )
 
 
 def recorded_fact(text: str) -> RecordedFactRef:
@@ -191,7 +199,9 @@ def manual_fact(text: str) -> ManualCapitalFact:
         raise DomainValidationError("Укажите направление «приход» или «выдача».")
     return ManualCapitalFact(
         reference=ref, evidence=evidence, external_unposted_confirmed=True,
-        terms=CapitalFactTerms(kind, CurrencyCode(currency), _decimal(amount), _date(occurred_on)),
+        terms=CapitalFactTerms(
+            kind, CurrencyCode(currency), _decimal(amount, allow_k_suffix=True), _date(occurred_on),
+        ),
     )
 
 

@@ -1,12 +1,13 @@
 from __future__ import annotations
 
 from collections.abc import Iterable
-from decimal import Decimal, InvalidOperation
+from decimal import InvalidOperation
 
 from aiogram import F, Router
 from aiogram.filters import Command
 from aiogram.types import CallbackQuery, Message
 
+from services.expression_calculator import parse_amount_literal
 from services.payment_watch import (
     PaymentWatchError,
     PaymentWatchService,
@@ -133,7 +134,8 @@ class PaymentWatchHandler:
 
         if note_token:
             try:
-                Decimal(note_token.replace(",", "."))
+                if not parse_amount_literal(note_token).is_finite():
+                    raise InvalidOperation
             except (InvalidOperation, ValueError):
                 raise PaymentWatchError("Комментарий-сумма должен быть числом. Примеры: /отпр 10000, /отпр тест 10000") from None
             return test_mode, note_token
