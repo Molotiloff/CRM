@@ -125,13 +125,24 @@ def test_conversion_can_be_written_to_table_through_shared_service(monkeypatch) 
         "exchange_client_req_id": "123",
         "body": {"recv_code": "USD", "pay_code": "USDT", "recv_amount": "10", "pay_amount": "20"},
     })
-    repo = SimpleNamespace(get_exchange_request_link=AsyncMock(return_value={"table_req_id": "456"}))
+    clicked_at = datetime(2026, 12, 13, 18, 59, 59, tzinfo=UTC)
+    clock = MagicMock(wraps=datetime)
+    clock.now.return_value = clicked_at
+    monkeypatch.setattr(deals, "datetime", clock)
+
+    async def find_link(*, client_req_id: str) -> dict[str, str]:
+        assert client_req_id == "123"
+        clock.now.return_value = datetime(2026, 12, 13, 19, 0, 1, tzinfo=UTC)
+        return {"table_req_id": "456"}
+
+    repo = SimpleNamespace(get_exchange_request_link=find_link)
 
     async def finish(**kwargs):
         assert kwargs["repo"] is repo
         assert kwargs["deal_service"] is service
         assert kwargs["table_req_id"] == "456"
         assert kwargs["actor_user_id"] == 1
+        assert kwargs["clicked_at"] == clicked_at
         service.row["status"] = "done"
 
     write = AsyncMock(side_effect=finish)

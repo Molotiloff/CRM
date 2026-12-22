@@ -85,12 +85,12 @@ async def test_cross_currency_trade_uses_current_main_rate_cells(
             "table_in_amount": Decimal("100"),
             "table_out_amount": Decimal("10"),
             "table_rate": Decimal("10"),
-            "created_at": datetime(2026, 12, 13, 18, 59, tzinfo=UTC),
         }),
         mark_exchange_request_table_done=AsyncMock(return_value=True),
     )
     await service.write_exchange_request_once(
         table_req_id="123", repo=repo, deal_service=None,
+        clicked_at=datetime(2026, 12, 13, 18, 59, tzinfo=UTC),
     )
 
     assert gateway.read_calls == [(rate_code, rate_cell)]
@@ -98,6 +98,7 @@ async def test_cross_currency_trade_uses_current_main_rate_cells(
     assert [row["out_currency"] for row in gateway.sale_rows] == [sale_currency]
     assert gateway.buy_rows[0]["request_id"] == gateway.sale_rows[0]["request_id"] == 123
     assert gateway.buy_rows[0]["created_at"].isoformat() == "2026-12-13T23:59:00+05:00"
+    assert gateway.buy_rows[0]["created_at"] == gateway.sale_rows[0]["created_at"]
     assert gateway.write_order == (
         ["Покупка", "Продажа"] if out_cur == "USDT" else ["Продажа", "Покупка"]
     )

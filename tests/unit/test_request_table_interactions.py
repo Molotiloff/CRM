@@ -1,10 +1,13 @@
 from __future__ import annotations
 
+from datetime import UTC, datetime
 from decimal import Decimal
+from unittest.mock import MagicMock
 
 import pytest
 
 from services.messaging import CollectingReplier
+from services.request_table import done_interaction_service
 from services.request_table.delete_interaction_service import (
     RequestTableDeleteInteractionService,
 )
@@ -44,12 +47,15 @@ class ExchangeRequestRepoStub:
 class DoneServiceStub:
     parse_table_req_id = staticmethod(RequestTableDoneService.parse_table_req_id)
 
-    @staticmethod
+    def __init__(self) -> None:
+        self.clicked_at: datetime | None = None
+
     async def write_exchange_request_once(
-        *, table_req_id: str, repo: ExchangeRequestRepoStub,
-        deal_service: object,
+        self, *, table_req_id: str, repo: ExchangeRequestRepoStub,
+        deal_service: object, clicked_at: datetime,
     ) -> TableDoneResult:
         assert table_req_id == "10"
+        self.clicked_at = clicked_at
         await repo.mark_exchange_request_table_done(
             table_req_id=table_req_id, is_table_done=True
         )
@@ -84,14 +90,28 @@ def command(data: str) -> RequestTableCallbackCommand:
     "req:table_done:10:RUB:USDT:8000:100:80",
     "req:table_done:RUB:USDT:8000:100:80",
 ])
-async def test_done_interaction_uses_messaging_ports(data: str) -> None:
+async def test_done_interaction_captures_click_time_before_editing_the_keyboard(
+    data: str, monkeypatch: pytest.MonkeyPatch,
+) -> None:
     repo = ExchangeRequestRepoStub()
     messenger = FakeMessenger()
     replier = CollectingReplier()
+    done_service = DoneServiceStub()
+    clicked_at = datetime(2026, 12, 13, 18, 59, 59, tzinfo=UTC)
+    clock = MagicMock(wraps=datetime)
+    clock.now.return_value = clicked_at
+    monkeypatch.setattr(done_interaction_service, "datetime", clock)
+    original_edit = messenger.edit_reply_markup
+
+    async def delayed_edit(**kwargs) -> None:
+        clock.now.return_value = datetime(2026, 12, 13, 19, 0, 1, tzinfo=UTC)
+        await original_edit(**kwargs)
+
+    monkeypatch.setattr(messenger, "edit_reply_markup", delayed_edit)
     service = RequestTableDoneInteractionService(
         repo=repo,
         request_chat_ids=[100],
-        done_service=DoneServiceStub(),
+        done_service=done_service,
         session_store=RequestTableSessionStore(),
         message_builder=RequestTableMessageBuilder(),
         sheets_gateway=SheetsGatewayStub(),
@@ -105,6 +125,7 @@ async def test_done_interaction_uses_messaging_ports(data: str) -> None:
     )
 
     assert repo.marked == ("10", True)
+    assert done_service.clicked_at == clicked_at
     assert messenger.edits[0].reply_markup == "processing"
     assert RequestTableMessageBuilder.STATUS_LINE_DONE in messenger.edits[1].text
     assert messenger.edits[-1].reply_markup is None

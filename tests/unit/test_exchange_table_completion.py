@@ -18,7 +18,7 @@ class RequestRepo:
             "table_in_amount": recv_amount,
             "table_out_amount": pay_amount,
             "table_rate": "80",
-            "created_at": datetime(2026, 12, 13, 19, 0, tzinfo=UTC),
+            "created_at": datetime(2026, 12, 13, 18, 59, tzinfo=UTC),
             "is_table_done": False,
             "status": "active",
         }
@@ -84,10 +84,12 @@ async def test_purchase_and_sale_written_only_once(
     deals = DealService()
     service = RequestTableDoneService(sheets_gateway=gateway)
     first = await service.write_exchange_request_once(
-        table_req_id="98765", repo=repo, deal_service=deals
+        table_req_id="98765", repo=repo, deal_service=deals,
+        clicked_at=datetime(2026, 12, 13, 19, 0, tzinfo=UTC),
     )
     repeated = await service.write_exchange_request_once(
-        table_req_id="98765", repo=repo, deal_service=deals
+        table_req_id="98765", repo=repo, deal_service=deals,
+        clicked_at=datetime(2026, 12, 14, 19, 0, tzinfo=UTC),
     )
     assert first is not None
     assert repeated is None
@@ -107,15 +109,15 @@ async def test_purchase_and_sale_written_only_once(
         assert gateway.sale[0]["out_currency"] == "EUR"
 
 
-async def test_missing_creation_time_does_not_write_to_sheets() -> None:
+async def test_click_time_without_timezone_does_not_write_to_sheets() -> None:
     repo = RequestRepo("RUB", "USDT", "1000", "10")
-    del repo.row["created_at"]
     gateway = Gateway()
     service = RequestTableDoneService(sheets_gateway=gateway)
 
-    with pytest.raises(SheetsWriteError, match="время создания"):
+    with pytest.raises(SheetsWriteError, match="часовой пояс"):
         await service.write_exchange_request_once(
-            table_req_id="98765", repo=repo, deal_service=None
+            table_req_id="98765", repo=repo, deal_service=None,
+            clicked_at=datetime(2026, 12, 13, 19, 0),
         )
 
     assert not gateway.buy and not gateway.sale

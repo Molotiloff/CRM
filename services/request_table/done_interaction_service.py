@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Iterable
+from datetime import UTC, datetime
 
 from db_asyncpg.ports.exchange import ExchangeRequestRepositoryPort
 from gutils.requests_sheet import SheetsWriteError
@@ -57,6 +58,7 @@ class RequestTableDoneInteractionService:
         messenger: MessengerPort,
         replier: ReplierPort,
     ) -> None:
+        clicked_at = datetime.now(UTC)
         if command.chat_id not in self.allowed:
             await replier.alert("Недоступно здесь.", modal=True)
             return
@@ -101,7 +103,8 @@ class RequestTableDoneInteractionService:
         self.session_store.add_pending(self._SCOPE, key)
         try:
             result = await self.done_service.write_exchange_request_once(
-                table_req_id=table_req_id, repo=self.repo, deal_service=self.deal_service
+                table_req_id=table_req_id, repo=self.repo, deal_service=self.deal_service,
+                clicked_at=clicked_at,
             )
         except SheetsWriteError as e:
             logging.exception("Sheets write failed: %s", e)

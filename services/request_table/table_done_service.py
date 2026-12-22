@@ -99,6 +99,7 @@ class RequestTableDoneService:
         table_req_id: str,
         repo: ExchangeRequestRepositoryPort,
         deal_service: DealService | None,
+        clicked_at: datetime,
         actor_user_id: int | None = None,
     ) -> TableDoneResult | None:
         async with self._write_lock:
@@ -119,11 +120,10 @@ class RequestTableDoneService:
                 payload = self.payload_from_db_row(row)
                 if payload is None:
                     raise SheetsWriteError("Параметры заявки для таблицы повреждены")
-                created_at = row.get("created_at")
-                if not isinstance(created_at, datetime) or created_at.utcoffset() is None:
-                    raise SheetsWriteError("Не найдено время создания заявки")
+                if clicked_at.utcoffset() is None:
+                    raise SheetsWriteError("Не указан часовой пояс времени занесения в таблицу")
                 result = await self._write_by_payload(
-                    payload=payload, created_at=created_at.astimezone(_TABLE_TIMEZONE)
+                    payload=payload, sheet_time=clicked_at.astimezone(_TABLE_TIMEZONE)
                 )
                 marked = await repo.mark_exchange_request_table_done(
                     table_req_id=table_req_id, is_table_done=True
@@ -146,7 +146,7 @@ class RequestTableDoneService:
         self,
         *,
         payload: TableDonePayload,
-        created_at: datetime,
+        sheet_time: datetime,
     ) -> TableDoneResult:
         req_id = payload.req_id
         in_cur = payload.in_cur
@@ -162,7 +162,7 @@ class RequestTableDoneService:
                 currency="USDT",
                 amount=in_amt,
                 rate=rate,
-                created_at=created_at,
+                created_at=sheet_time,
                 spreadsheet=None,
                 sheet_name="Покупка",
                 request_id=req_id,
@@ -176,7 +176,7 @@ class RequestTableDoneService:
                 in_amount=in_amt,
                 out_amount=out_amt,
                 rate=rate,
-                created_at=created_at,
+                created_at=sheet_time,
                 spreadsheet=None,
                 sheet_name="Продажа",
                 request_id=req_id,
@@ -190,7 +190,7 @@ class RequestTableDoneService:
                 in_amount=in_amt,
                 out_amount=out_amt,
                 rate=rate,
-                created_at=created_at,
+                created_at=sheet_time,
                 spreadsheet=None,
                 sheet_name="Продажа",
                 request_id=req_id,
@@ -202,7 +202,7 @@ class RequestTableDoneService:
                 currency=in_cur_table,
                 amount=in_amt,
                 rate=rate,
-                created_at=created_at,
+                created_at=sheet_time,
                 spreadsheet=None,
                 sheet_name="Покупка",
                 request_id=req_id,
@@ -219,7 +219,7 @@ class RequestTableDoneService:
                 currency=in_cur_table,
                 amount=in_amt,
                 rate=inner_rate,
-                created_at=created_at,
+                created_at=sheet_time,
                 spreadsheet=None,
                 sheet_name="Покупка",
                 request_id=req_id,
@@ -231,7 +231,7 @@ class RequestTableDoneService:
                 in_amount=in_amt,
                 out_amount=out_amt,
                 rate=final_rate,
-                created_at=created_at,
+                created_at=sheet_time,
                 spreadsheet=None,
                 sheet_name="Продажа",
                 request_id=req_id,
@@ -250,7 +250,7 @@ class RequestTableDoneService:
                 in_amount=in_amt,
                 out_amount=out_amt,
                 rate=inner_rate,
-                created_at=created_at,
+                created_at=sheet_time,
                 spreadsheet=None,
                 sheet_name="Продажа",
                 request_id=req_id,
@@ -260,7 +260,7 @@ class RequestTableDoneService:
                 currency="USDT",
                 amount=in_amt,
                 rate=final_rate,
-                created_at=created_at,
+                created_at=sheet_time,
                 spreadsheet=None,
                 sheet_name="Покупка",
                 request_id=req_id,
@@ -277,7 +277,7 @@ class RequestTableDoneService:
                 currency=in_cur_table,
                 amount=in_amt,
                 rate=in_rate,
-                created_at=created_at,
+                created_at=sheet_time,
                 spreadsheet=None,
                 sheet_name="Покупка",
                 request_id=req_id,
@@ -295,7 +295,7 @@ class RequestTableDoneService:
                 in_amount=in_amt,
                 out_amount=out_amt,
                 rate=sale_rate,
-                created_at=created_at,
+                created_at=sheet_time,
                 spreadsheet=None,
                 sheet_name="Продажа",
                 cell_map=custom_cell_map,

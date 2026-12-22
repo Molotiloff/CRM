@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
-from datetime import date
+from datetime import UTC, date, datetime
 from typing import Any
 
 from fastapi import APIRouter, Depends, Query, Request, status
@@ -567,6 +567,7 @@ async def write_exchange_deal_to_table(
     user: ApiUser = Depends(require_role(UserRole.manager)),
     service: DealService = Depends(get_deal_service),
 ) -> DealDetailsResponse:
+    clicked_at = datetime.now(UTC)
     deal = await service.get_deal(deal_id)
     if str(deal.deal_type) not in {"sale", "purchase", "conversion"} or str(deal.source_kind) != "exchange":
         raise DomainValidationError("Кнопка доступна только для покупки, продажи и конвертации")
@@ -586,6 +587,7 @@ async def write_exchange_deal_to_table(
         table_req_id=table_req_id,
         repo=repo,
         deal_service=service,
+        clicked_at=clicked_at,
         actor_user_id=user.id,
     )
     return build_deal_details(await service.get_deal(deal_id))
