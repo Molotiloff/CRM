@@ -313,13 +313,13 @@ def setup_handlers(
     cash_vault_handler = CashVaultHandler(
         manager_repo, cash_vault, admin_user_ids=admin_user_list or (),
     )
+    services.market_ws_service = RapiraWsService()
     nonzero_handler = NonZeroHandler(
-        NonZeroWalletQueryService(client_wallet_tx_repo),
+        NonZeroWalletQueryService(client_wallet_tx_repo, services.market_ws_service.fresh_top_of_book),
         silent_chat_ids=silent_accounting_chat_ids,
         cash_vault=cash_vault,
     )
 
-    services.market_ws_service = RapiraWsService()
     services.profit_capitalization_scheduler = SchedulerLifecycleAdapter(
         setup_profit_capitalization_scheduler(
             job=MidnightProfitCapitalizationJob(

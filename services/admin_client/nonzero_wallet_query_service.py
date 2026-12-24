@@ -1,8 +1,12 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Callable
+from decimal import Decimal
 
 from db_asyncpg.ports.workflows import ClientWalletTransactionRepositoryPort
+from services.number_formatting import format_amount_core
+from services.rate_order.models import TopOfBook
 from services.wallets.compact_formatter import format_wallet_compact, format_wallet_message
 
 _DISPLAY_NAMES_RU = {
@@ -37,8 +41,9 @@ _CURRENCY_ALIASES = {
 
 
 class NonZeroWalletQueryService:
-    def __init__(self, repo: ClientWalletTransactionRepositoryPort) -> None:
+    def __init__(self, repo: ClientWalletTransactionRepositoryPort, quotes: Callable[[], TopOfBook]) -> None:
         self.repo = repo
+        self._quotes = quotes
 
     @staticmethod
     def _display_code_ru(code: str) -> str:
@@ -79,7 +84,30 @@ class NonZeroWalletQueryService:
             renamed.append(item)
 
         compact = format_wallet_compact(renamed, only_nonzero=True)
+        summary = self._balance_summary(rows)
         if compact == "Пусто":
-            return "Все счета нулевые. Посмотреть всё: /кошелек"
+            return f"Все счета нулевые. Посмотреть всё: /кошелек\n\n<code>{summary}</code>"
 
-        return format_wallet_message(f"Средств у {chat_name}:", compact)
+        return format_wallet_message(f"Средств у {chat_name}:", f"{compact}\n\n{summary}")
+
+    def _balance_summary(self, rows: list[dict]) -> str:
+        balances = {str(r["currency_code"]).upper(): Decimal(str(r["balance"])) for r in rows}
+        rub = balances.get("RUB", Decimal(0))
+        usdt = balances.get("USDT", Decimal(0))
+        book = self._quotes()
+        total_usdt: Decimal | None = usdt
+        total_rub: Decimal | None = rub
+        if rub:
+            total_usdt = usdt + rub / book.ask if book.ask is not None else None
+        if usdt:
+            total_rub = rub + usdt * book.bid if book.bid is not None else None
+
+        def line(value: Decimal | None, label: str) -> str:
+            if value is None:
+                return f"— {label} (нет курса Rapira)"
+            return f"{format_amount_core(value, 2)} {label}"
+
+        lines = ["------------", "Общий баланс:", line(total_usdt, "usdt"), line(total_rub, "руб")]
+        if any(value for code, value in balances.items() if code not in {"USDT", "RUB"}):
+            lines.append("Учтены только RUB и USDT.")
+        return "\n".join(lines)

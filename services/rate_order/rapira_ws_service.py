@@ -6,7 +6,7 @@ import json
 import logging
 import ssl
 from collections.abc import Awaitable, Callable
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal, InvalidOperation
 
 import certifi
@@ -16,6 +16,8 @@ from websockets.typing import Origin
 
 from services.lifecycle import ManagedTaskLifecycle
 
+from .models import TopOfBook
+
 log = logging.getLogger("rapira_ws")
 
 WS_URL = "wss://api.rapira.net/market-ws/?EIO=4&transport=websocket"
@@ -24,6 +26,7 @@ WS_URL = "wss://api.rapira.net/market-ws/?EIO=4&transport=websocket"
 # время не пришло НИ heartbeat'а, НИ данных — соединение мёртвое, реконнектимся.
 # Запас (40 c) больше серверного pingInterval, чтобы не рвать живой коннект.
 RECV_TIMEOUT = 40
+QUOTE_MAX_AGE = timedelta(minutes=5)
 
 SUBSCRIBE_PAYLOAD = [
     "subscribe",
@@ -61,6 +64,8 @@ class RapiraWsService(ManagedTaskLifecycle):
         self.asks: list[dict] = []
         self.bids: list[dict] = []
         self.orderbook_observed_at: datetime | None = None
+        self._ask_observed_at: datetime | None = None
+        self._bid_observed_at: datetime | None = None
         self.on_kline: Callable[[dict], None] | None = None
 
         self._ssl_context = ssl.create_default_context(cafile=certifi.where())
@@ -78,6 +83,17 @@ class RapiraWsService(ManagedTaskLifecycle):
             return Decimal(str(self.bids[0]["price"]))
         except (KeyError, IndexError, TypeError, InvalidOperation):
             return None
+
+    def fresh_top_of_book(self) -> TopOfBook:
+        now = datetime.now(UTC)
+
+        def fresh(observed: datetime | None) -> bool:
+            return observed is not None and timedelta(0) <= now - observed <= QUOTE_MAX_AGE
+
+        return TopOfBook(
+            ask=self.best_ask if fresh(self._ask_observed_at) else None,
+            bid=self.get_best_bid() if fresh(self._bid_observed_at) else None,
+        )
 
     async def _notify_best_ask(self, best_ask: Decimal) -> None:
         cb = self.on_best_ask
@@ -113,6 +129,8 @@ class RapiraWsService(ManagedTaskLifecycle):
                 amount = Decimal(str(item["amount"]))
             except (KeyError, TypeError, InvalidOperation):
                 continue
+            if not price.is_finite() or price <= 0 or not amount.is_finite() or amount <= 0:
+                continue
 
             normalized.append(
                 {
@@ -142,14 +160,17 @@ class RapiraWsService(ManagedTaskLifecycle):
             reverse_price=(direction == "BUY"),
         )
 
+        observed_at = datetime.now(UTC)
         if direction == "SELL":
             self.asks = normalized
+            self._ask_observed_at = observed_at
         elif direction == "BUY":
             self.bids = normalized
+            self._bid_observed_at = observed_at
         else:
             return
 
-        self.orderbook_observed_at = datetime.now(UTC)
+        self.orderbook_observed_at = observed_at
 
         prev_best_ask = self.best_ask
 
@@ -209,6 +230,8 @@ class RapiraWsService(ManagedTaskLifecycle):
         self.bids.clear()
         self.best_ask = None
         self.orderbook_observed_at = None
+        self._ask_observed_at = None
+        self._bid_observed_at = None
 
     async def _run(self) -> None:
         reconnect_delay = 3

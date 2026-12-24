@@ -15,6 +15,7 @@ from handlers.wallets import WalletsHandler
 from services.accounting.cash_settlement_models import CashSettlementResult
 from services.accounting.cash_vault import CashVaultDirection, CashVaultService, CashVaultTransfer
 from services.admin_client import NonZeroWalletQueryService
+from services.rate_order.models import TopOfBook
 from services.wallets.command_parser import WalletCommandParser
 from telegram_adapters import ChatLockRegistry, CityCashMediaStore
 
@@ -94,14 +95,17 @@ async def test_only_plain_give_in_ekb_has_a_second_message(chat_id, text, balanc
         snapshot_wallet=AsyncMock(return_value=[{"currency_code": "RUB", "balance": "1234.56", "precision": 2}]),
     )
     handler = NonZeroHandler(
-        NonZeroWalletQueryService(wallet_repo),
+        NonZeroWalletQueryService(wallet_repo, lambda: TopOfBook(ask=Decimal(80), bid=Decimal(79))),
         cash_vault=CashVaultService(vault_repo, cash_chat_id=EKB_CHAT),
     )
     message = SimpleNamespace(
         chat=SimpleNamespace(id=chat_id, title="Касса"), text=text, answer=AsyncMock(),
     )
     await handler._cmd_give(message)
-    assert message.answer.call_args_list[0].args[0] == "<code>Средств у Касса:\n\n  1’234.56 руб</code>"
+    expected = "Средств у Касса:\n\n  1’234.56 руб"
+    if text == "/дай":
+        expected += "\n\n------------\nОбщий баланс:\n15.43 usdt\n1’234.56 руб"
+    assert message.answer.call_args_list[0].args[0] == f"<code>{expected}</code>"
     if vault_text is not None:
         assert len(message.answer.call_args_list) == 2
         assert message.answer.call_args.args == (vault_text,)
